@@ -37,6 +37,10 @@
   - 依赖图、生命周期事件流、配置树、切面列表
   - 手动实例化 lazy/prototype Bean，刷新 singleton
   - 2 秒自动刷新、搜索、状态/角色筛选、明暗主题
+- **跨 crate 库 Bean**
+  - 库自己运行代码生成，导出 `beans.json` 元数据与公开的 `definitions()` / 访问器
+  - 应用通过 `cargo metadata` 自动发现 path/workspace/registry 依赖中的元数据
+  - 应用 Bean 可以按 trait 或具体类型注入库导出的 Bean，运行时会自动合并库定义
 
 ---
 
@@ -49,8 +53,11 @@
 ```bash
 cargo install --path crates/cargo-spring
 
+# 示例的 Repository Bean 来自 greeting-lib，先生成库侧元数据
+(cd examples/greeting-lib && cargo spring generate)
+
 cd examples/hello-spring
-cargo spring generate       # 生成 src/generated/mod.rs
+cargo spring generate       # 自动发现并导入 greeting-lib 的 Bean 元数据
 cargo run                   # 启动应用和 Dashboard
 ```
 
@@ -62,6 +69,8 @@ cargo run                   # 启动应用和 Dashboard
 cd examples/hello-spring
 cargo spring dev            # generate + cargo run
 ```
+
+> 库的生成产物已提交时，应用侧可以单独运行 `cargo spring generate`。如果修改了库的注解，先重新生成库。
 
 结束应用：`Ctrl-C`，或调用 Dashboard 的 shutdown 接口（见后文 API 表）。
 
@@ -83,9 +92,15 @@ cargo spring init demo --framework-path /path/to/ioc-rust/crates/spring
 
 ## 示例项目
 
-`examples/hello-spring` 同时演示了字段注入、构造器注入、配置注入、原型作用域、生命周期和 AOP：
+示例由两个 crate 组成：
+
+- `examples/greeting-lib`：导出 `GreetingRepository` Bean 的库
+- `examples/hello-spring`：应用，注入库中的 Repository，并演示构造器注入、配置、原型作用域、生命周期和 AOP
+
+库侧：
 
 ```rust
+// examples/greeting-lib/src/repository.rs
 use spring::prelude::*;
 
 pub trait GreetingRepository: Send + Sync {
@@ -103,6 +118,19 @@ impl GreetingRepository for InMemoryGreetingRepository {
         self.name.clone()
     }
 }
+```
+
+```toml
+# examples/greeting-lib/Cargo.toml
+[package.metadata.spring]
+metadata = "src/generated/beans.json"
+```
+
+应用侧可以直接注入库导出的 trait：
+
+```rust
+use greeting_lib::GreetingRepository;
+use spring::prelude::*;
 
 pub trait GreetingService: Send + Sync {
     fn greet(&self, greeting: &str) -> SpringResult<String>;
@@ -112,13 +140,13 @@ pub trait GreetingService: Send + Sync {
 pub struct GreetingServiceImpl {
     #[inject]
     pub(crate) repository: Arc<dyn GreetingRepository>,
-    #[value("greeting.prefix", default = "Hello")]
+    #[value("greeting.prefix", default = "dear")]
     pub(crate) prefix: String,
 }
 
 impl GreetingService for GreetingServiceImpl {
     fn greet(&self, greeting: &str) -> SpringResult<String> {
-        Ok(format!("{greeting}, {}", self.repository.find_name()))
+        Ok(format!("{greeting}, {}, {}", self.repository.find_name(), self.prefix))
     }
 }
 
@@ -158,7 +186,83 @@ fn main() -> SpringResult<()> {
 }
 ```
 
-`generated::definitions()` 返回显式的 `Vec<BeanDefinition>`，`generated::get_<bean>()` 是类型化访问器。生成文件位于 `src/generated/mod.rs`，由 CLI 维护，不应手改。
+`generated::definitions()` 返回显式的 `Vec<BeanDefinition>`；如果应用导入了带元数据的依赖，它会先合并库的 `definitions()`。`generated::get_<bean>()` 是应用本地 Bean 的类型化访问器，库 Bean 使用库导出的访问器或 `Container`。生成文件位于 `src/generated/mod.rs`，由 CLI 维护，不应手改。
+
+---
+
+## 跨 crate 库 Bean
+
+这条链路采用“库自己生成并导出元数据”的方式，避免应用扫描依赖源码，也避开 Rust 的私有字段限制。
+
+### 库侧约定
+
+1. **公开 API**：希望被应用注入的结构体、trait，以及它们所在的模块链必须是 `pub`。库内部可以继续使用 `pub(crate)` Bean，它们会被注册，但不会作为应用注入候选。
+2. **挂载生成模块**：
+
+   ```rust
+   // src/lib.rs
+   pub mod generated;   // CLI 生成 src/generated/mod.rs
+   pub mod repository;
+   ```
+
+   生成模块内含 `pub fn definitions()`、公开代理类型和访问器。
+3. **声明元数据路径**：
+
+   ```toml
+   [package.metadata.spring]
+   metadata = "src/generated/beans.json"
+   ```
+
+   没有这个标记时，应用侧会尝试约定路径 `src/generated/beans.json`。
+4. **生成并发布**：
+
+   ```bash
+   cargo spring generate
+   ```
+
+   生成 `src/generated/mod.rs` 与 `src/generated/beans.json`，两者都应提交或随 crate 发布。
+5. 重新生成库后，应用侧需要再执行一次 `cargo spring generate`，让依赖注入代码与元数据同步。
+
+### 应用侧自动发现
+
+应用执行 `cargo spring generate` 时会：
+
+1. 运行 `cargo metadata --no-deps`，读取当前包的直接依赖；
+2. 对 path / workspace 依赖读取其 `Cargo.toml` 中的元数据路径；
+3. 对 registry 依赖在 `$CARGO_HOME/registry/src` 中查找已下载且带有 `beans.json` 的版本；
+4. 解析元数据，把导出的 Bean 加入统一的依赖解析候选集；
+5. 在应用生成的 `definitions()` 中调用 `::lib_alias::generated::definitions()` 合并库定义；
+6. 为应用 Bean 生成跨 crate 注入代码，例如：
+
+   ```rust
+   let repo: Arc<dyn ::greeting_lib::repository::GreetingRepository> = {
+       let bean: Arc<::greeting_lib::repository::InMemoryGreetingRepository> =
+           ctx.require("inMemoryGreetingRepository")?;
+       bean
+   };
+   ```
+
+可用的 CLI 控制项：
+
+```bash
+cargo spring generate --no-auto-import
+cargo spring generate --import greeting_lib=../greeting-lib/src/generated/beans.json
+cargo spring generate --module generated
+cargo spring generate --metadata-output src/generated/beans.json
+```
+
+- `--import` 的路径相对于项目根目录，别名必须是合法 Rust 标识符。
+- `--module` 要与实际挂载生成文件的模块名一致；默认 `generated`。
+- `--metadata-output` 修改库侧元数据路径时，记得同步更新 `package.metadata.spring.metadata`。
+
+### 边界
+
+- 只有库中 `pub` 的 Bean 才能被应用注入；未公开 Bean 仍会随库定义注册，供库内部使用。
+- 应用侧的 AOP 切面不能织入库 Bean；代理应由库自己生成，应用只使用库导出的 trait 代理。
+- 目前自动发现针对**直接依赖**。如果库自身还导入了其他库，库的 `definitions()` 会包含其导入定义；此时应用不要再把同一个传递依赖作为直接导入，否则运行时会报重复 Bean 名。库名冲突也会在生成期以 `E0311` 报出。
+- 库的元数据是 schema 1；升级框架后应重新生成库产物。
+- registry 自动发现要求源码已下载到 cargo registry，且发布包中包含 `beans.json`；否则用 `--import` 显式指定。
+- optional / target-specific 依赖不会自动导入。
 
 ---
 
@@ -255,8 +359,11 @@ src/**/*.rs
    ▼
 注解模型 ──► 类型重写 ──► AOP 切点匹配 ──► 依赖解析 ──► 循环检测
    │                                                     │
+   ├─ 读取依赖 beans.json ──► 合并库 Bean 候选集 ────────┤
+   │                                                     ▼
    └──────────────────────────────► 生成 src/generated/mod.rs
                                        （工厂函数、代理、通知适配器、访问器）
+                                    + 生成 src/generated/beans.json
 ```
 
 CLI 会检查：
@@ -266,6 +373,7 @@ CLI 会检查：
 - AOP 方法是否返回 `SpringResult<T>`、trait 是否可代理、通知签名是否匹配
 - 未匹配任何本地 trait 方法的 pointcut（警告）
 - 用到的配置项会记录到 Bean 元数据，Dashboard 可直接查看
+- 导入库的 Bean 名是否与本 crate 冲突（`E0311`）
 
 生成文件包含：
 
@@ -273,11 +381,14 @@ CLI 会检查：
 fn __spring_factory_1(ctx: &Container) -> SpringResult<Arc<dyn Any + Send + Sync>> { ... }
 fn __spring_definition_1() -> BeanDefinition { ... }
 pub struct GreetingServiceImplProxy { target: ..., chain: AdviceChain }
-pub fn definitions() -> Vec<BeanDefinition> { ... }
+pub fn definitions() -> Vec<BeanDefinition> {
+    definitions.extend(::greeting_lib::generated::definitions());
+    // 本 crate 的定义...
+}
 pub fn get_greeting_service(ctx: &Container) -> SpringResult<Arc<GreetingServiceImplProxy>> { ... }
 ```
 
-CLI 只会在校验通过时覆盖生成文件；写入后会调用 `rustfmt`（若可用）。
+同时生成 `beans.json`，供依赖此 crate 的应用导入。CLI 只会在校验通过时覆盖生成文件；写入后会调用 `rustfmt`（若可用）。
 
 > 注解改动后需要重新执行 `cargo spring generate`；使用 `cargo spring dev` 会自动先执行生成。
 
@@ -288,14 +399,21 @@ CLI 只会在校验通过时覆盖生成文件；写入后会调用 `rustfmt`（
 ```bash
 cargo spring init <name> [--framework-path <path>]
 cargo spring generate [--manifest-path <Cargo.toml>] [--src <dir>] [--output <file>]
+                      [--module <name>] [--metadata-output <file>]
+                      [--no-auto-import] [--import <alias>=<metadata.json>]
 cargo spring check    [--manifest-path <Cargo.toml>] [--src <dir>]
-cargo spring dev      [--manifest-path <Cargo.toml>] [--src <dir>] [-- <cargo run args>]
+                      [--no-auto-import] [--import <alias>=<metadata.json>]
+cargo spring dev      [--manifest-path <Cargo.toml>] [--src <dir>] [--module <name>]
+                      [--no-auto-import] [--import <alias>=<metadata.json>]
+                      [-- <cargo run args>]
 ```
 
-- `generate` 默认扫描 `src`，输出 `src/generated/mod.rs`。
+- `generate` 默认扫描 `src`，输出 `src/generated/mod.rs`，并在旁边写 `beans.json`。
 - `check` 不写文件，适合 CI。
 - `generate` / `check` 在存在 error 诊断时返回非零退出码。
 - 生成文件默认位于被扫描目录内，但会被排除在后续扫描之外，不会重复生成。
+- 默认自动导入直接依赖中的库 Bean 元数据；`--no-auto-import` 关闭，`--import` 可显式指定。
+- `--module` 必须与生成文件实际挂载的模块名一致（默认 `generated`）。
 
 不使用 cargo 子命令时也可以直接运行编译出的二进制：
 
@@ -319,7 +437,7 @@ port = 8090
 host = "127.0.0.1"
 
 [greeting]
-prefix = "Hello"
+prefix = "dear"
 name = "Rustacean"
 ```
 
@@ -408,6 +526,7 @@ curl -X POST -H 'X-Spring-Dashboard: 1' http://127.0.0.1:8090/api/shutdown
 | `ApplicationContext.getBean()` | `Container::get` / `require` / 生成的类型化访问器 |
 | Spring Boot Actuator | 内置 Dashboard |
 | Spring CLI / devtools | `cargo spring` |
+| `@ComponentScan` / 依赖扫描 | `cargo metadata` 自动发现库导出的 Bean 元数据 |
 
 ---
 
@@ -416,7 +535,7 @@ curl -X POST -H 'X-Spring-Dashboard: 1' http://127.0.0.1:8090/api/shutdown
 Rust 与 JVM 的运行时模型不同，以下限制是刻意保留的编译期边界：
 
 1. **AOP 基于 trait**
-   - 只有实现了本地 trait 的 Bean 才会生成代理。
+   - 应用侧的 AOP 只为应用本地 trait 生成代理；库 Bean 的代理由库自己生成，应用只消费库导出的 trait 代理。
    - 被通知的方法必须返回 `spring::SpringResult<T>`；非 `Result` 方法无法传播通知错误。
    - 通知参数以 `Debug` 文本记录到 `JoinPoint`；参数类型需要实现 `Debug`。
    - 不支持 `async fn`、泛型方法、`&mut self`、返回借用值的方法。
@@ -446,7 +565,8 @@ crates/
   cargo-spring/    CLI：init / generate / check / dev
   spring/          facade：一个依赖同时获得运行时、注解与 prelude
 examples/
-  hello-spring/    完整示例（IoC + 构造器注入 + 配置 + AOP + Dashboard）
+  greeting-lib/    导出 Repository Bean 与 beans.json 元数据的库
+  hello-spring/    应用示例（跨 crate 注入 + 构造器注入 + 配置 + AOP + Dashboard）
 docs/              Dashboard 截图
 ```
 
@@ -474,6 +594,7 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 - AOP pointcut、通知链顺序、`ProceedingJoinPoint::proceed` 单次约束
 - Dashboard HTTP API：Bean 状态、实例化、刷新、404、配置脱敏、CSRF 头、SPA 页面
 - 代码生成：IoC/AOP/配置装配、缺失依赖、循环、非 `SpringResult` 通知、私有字段、嵌套模块、生成文件排除、未匹配 pointcut
+- 跨 crate：库元数据导出、应用导入、跨 crate 注入生成、库定义合并、Bean 名冲突、非公开 Bean 不可注入
 
 ---
 

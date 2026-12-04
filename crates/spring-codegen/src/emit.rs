@@ -40,6 +40,17 @@ pub fn render(resolved: &ResolvedModel) -> String {
     let definition_count = pushes.len();
 
     let accessors: Vec<TokenStream> = model.beans.iter().map(render_accessor).collect();
+    let imported_definitions: Vec<TokenStream> = resolved
+        .imports
+        .packages
+        .iter()
+        .map(|package| {
+            let path = &package.definitions_path;
+            quote! {
+                definitions.extend(#path());
+            }
+        })
+        .collect();
 
     let tokens = quote! {
         #(#adapters)*
@@ -50,6 +61,7 @@ pub fn render(resolved: &ResolvedModel) -> String {
         /// Generated bean definitions. Register with `SpringApplication`.
         pub fn definitions() -> Vec<::spring::BeanDefinition> {
             let mut definitions = Vec::with_capacity(#definition_count);
+            #(#imported_definitions)*
             #(#pushes)*
             definitions
         }

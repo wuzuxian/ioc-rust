@@ -7,6 +7,7 @@ members = [
     "crates/spring",
     "crates/cargo-spring",
     "examples/hello-spring",
+    "examples/greeting-lib",
 ]
 
 [workspace.package]

@@ -184,6 +184,7 @@ pub enum StructKind {
 pub struct Bean {
     pub name: String,
     pub struct_name: String,
+    pub public: bool,
     pub kind: StructKind,
     pub type_path: syn::Path,
     pub role: Role,
@@ -233,6 +234,7 @@ pub struct TraitMethod {
 #[derive(Clone, Debug)]
 pub struct TraitModel {
     pub path: syn::Path,
+    pub public: bool,
     pub methods: Vec<TraitMethod>,
     pub unsupported: Option<String>,
 }
@@ -516,6 +518,7 @@ impl Scanner {
         };
         let source = SourceRef::new(&context.display_path, item.ident.span());
         let struct_name = item.ident.to_string();
+        let public = matches!(item.vis, Visibility::Public(_));
         let type_path_string = module_type_path(&context.module, &item.ident);
 
         if !item.generics.params.is_empty() {
@@ -719,6 +722,7 @@ impl Scanner {
         self.beans.push(Bean {
             name: bean_name,
             struct_name,
+            public,
             kind,
             type_path: path,
             role,
@@ -848,6 +852,7 @@ impl Scanner {
             name,
             TraitModel {
                 path,
+                public: matches!(item.vis, Visibility::Public(_)),
                 methods,
                 unsupported,
             },

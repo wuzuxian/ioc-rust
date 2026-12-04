@@ -6,18 +6,27 @@
 mod ast;
 mod diagnostic;
 mod emit;
+mod imports;
+mod metadata;
 mod pointcut;
 mod resolve;
 
 use std::path::PathBuf;
 
 pub use diagnostic::{Diagnostic, Severity};
+pub use imports::ImportSpec;
 
 #[derive(Clone, Debug)]
 pub struct GeneratorOptions {
     pub project_root: PathBuf,
     pub src_dir: PathBuf,
     pub output: PathBuf,
+    /// Name of the module the generated file is mounted as (default `generated`).
+    pub module_name: String,
+    /// Optional package name included in exported metadata.
+    pub package_name: Option<String>,
+    /// Bean metadata exported by dependency crates.
+    pub imports: Vec<ImportSpec>,
 }
 
 impl GeneratorOptions {
@@ -26,6 +35,9 @@ impl GeneratorOptions {
             project_root: project_root.into(),
             src_dir: PathBuf::from("src"),
             output: PathBuf::from("src/generated/mod.rs"),
+            module_name: "generated".to_string(),
+            package_name: None,
+            imports: Vec::new(),
         }
     }
 }
@@ -50,10 +62,21 @@ pub struct AspectSummary {
     pub order: i32,
 }
 
+#[derive(Clone, Debug)]
+pub struct ImportSummary {
+    pub crate_alias: String,
+    pub bean_count: usize,
+    pub metadata_path: String,
+}
+
 pub struct GenerationOutcome {
     pub code: Option<String>,
+    /// JSON contract consumed by dependent applications. Present when
+    /// generation succeeds, even if this crate is an application.
+    pub metadata: Option<String>,
     pub beans: Vec<BeanSummary>,
     pub aspects: Vec<AspectSummary>,
+    pub imported: Vec<ImportSummary>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -93,8 +116,12 @@ pub fn generate(options: &GeneratorOptions) -> GenerationOutcome {
         project_root.join(&options.output)
     };
 
-    let model = ast::scan(&project_root, &src_dir, &output);
-    let mut resolved = resolve::resolve(model);
+    let mut import_diagnostics = Vec::new();
+    let imported = imports::load(&project_root, &options.imports, &mut import_diagnostics);
+
+    let mut model = ast::scan(&project_root, &src_dir, &output);
+    model.diagnostics.extend(import_diagnostics);
+    let mut resolved = resolve::resolve(model, imported);
     if resolved.model.beans.is_empty() {
         resolved.model.diagnostics.push(Diagnostic::warning(
             "W0000",
@@ -133,20 +160,42 @@ pub fn generate(options: &GeneratorOptions) -> GenerationOutcome {
         })
         .collect();
 
-    let diagnostics = resolved.model.diagnostics.clone();
-    let code = if diagnostics
+    let imported: Vec<ImportSummary> = resolved
+        .imports
+        .packages
         .iter()
-        .any(|diagnostic| diagnostic.severity == Severity::Error)
-    {
-        None
-    } else {
+        .map(|package| ImportSummary {
+            crate_alias: package.crate_alias.clone(),
+            bean_count: package.beans.len(),
+            metadata_path: package.metadata_path.clone(),
+        })
+        .collect();
+
+    let diagnostics = resolved.model.diagnostics.clone();
+    let success = !diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error);
+    let code = if success {
         Some(emit::render(&resolved))
+    } else {
+        None
+    };
+    let metadata = if success {
+        Some(metadata::render(
+            &resolved.model,
+            &options.module_name,
+            options.package_name.as_deref(),
+        ))
+    } else {
+        None
     };
 
     GenerationOutcome {
         code,
+        metadata,
         beans,
         aspects,
+        imported,
         diagnostics,
     }
 }

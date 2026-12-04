@@ -6,6 +6,7 @@ use syn::{Expr, GenericArgument, Lit, PathArguments, ReturnType, Type, TypeParam
 
 use crate::ast::{AdviceKind, Bean, Construction, Model, StructKind, ValueSpec};
 use crate::diagnostic::{Diagnostic, SourceRef};
+use crate::imports::ImportedPackages;
 use crate::pointcut;
 
 #[derive(Clone, Debug)]
@@ -26,22 +27,41 @@ pub struct AdvicePlan {
 pub struct ResolvedModel {
     pub model: Model,
     pub advices: Vec<AdvicePlan>,
+    pub imports: ImportedPackages,
 }
 
-pub fn resolve(mut model: Model) -> ResolvedModel {
-    rewrite_known_types(&mut model);
+pub fn resolve(mut model: Model, imports: ImportedPackages) -> ResolvedModel {
+    rewrite_known_types(&mut model, &imports);
     let advices = plan_aop(&mut model);
     validate_advices(&advices, &mut model.diagnostics);
-    resolve_dependencies(&mut model);
+    resolve_dependencies(&mut model, &imports);
     detect_cycles(&mut model);
     validate_accessor_names(&mut model);
-    ResolvedModel { model, advices }
+    ResolvedModel {
+        model,
+        advices,
+        imports,
+    }
 }
 
-fn rewrite_known_types(model: &mut Model) {
-    let rewriter = TypeRewriter {
-        paths: model.type_paths.clone(),
-    };
+fn rewrite_known_types(model: &mut Model, imports: &ImportedPackages) {
+    let mut paths = std::collections::BTreeMap::new();
+    for package in &imports.packages {
+        for bean in &package.beans {
+            if bean.public {
+                paths
+                    .entry(bean.struct_name.clone())
+                    .or_insert_with(|| absolute_path_string(&bean.type_path));
+            }
+            for trait_use in &bean.traits {
+                paths
+                    .entry(trait_use.name.clone())
+                    .or_insert_with(|| absolute_path_string(&trait_use.path));
+            }
+        }
+    }
+    paths.extend(model.type_paths.clone());
+    let rewriter = TypeRewriter { paths };
     for bean in &mut model.beans {
         for field in &mut bean.fields {
             rewriter.rewrite_type(&mut field.ty);
@@ -71,6 +91,20 @@ fn rewrite_known_types(model: &mut Model) {
 
 struct TypeRewriter {
     paths: std::collections::BTreeMap<String, String>,
+}
+
+fn absolute_path_string(path: &syn::Path) -> String {
+    let mut output = String::new();
+    if path.leading_colon.is_some() {
+        output.push_str("::");
+    }
+    for (index, segment) in path.segments.iter().enumerate() {
+        if index > 0 {
+            output.push_str("::");
+        }
+        output.push_str(&segment.ident.to_string());
+    }
+    output
 }
 
 /// Framework names are resolved to absolute paths so generated signatures do
@@ -429,38 +463,36 @@ fn validate_advices(advices: &[AdvicePlan], diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
-fn resolve_dependencies(model: &mut Model) {
-    let by_name: HashMap<String, usize> = model
-        .beans
-        .iter()
-        .enumerate()
-        .map(|(index, bean)| (bean.name.clone(), index))
-        .collect();
-    let by_struct: HashMap<String, usize> = model
-        .beans
-        .iter()
-        .enumerate()
-        .map(|(index, bean)| (bean.struct_name.clone(), index))
-        .collect();
+fn resolve_dependencies(model: &mut Model, imports: &ImportedPackages) {
+    let mut diagnostics = Vec::new();
+    let targets = build_targets(model, imports, &mut diagnostics);
+
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+    let mut by_struct: HashMap<String, Vec<usize>> = HashMap::new();
     let mut trait_impls: HashMap<String, Vec<usize>> = HashMap::new();
-    for (index, bean) in model.beans.iter().enumerate() {
-        for trait_use in &bean.traits {
-            trait_impls
-                .entry(trait_use.name.clone())
-                .or_default()
-                .push(index);
+    for (index, target) in targets.iter().enumerate() {
+        by_name.insert(target.name.clone(), index);
+        by_struct
+            .entry(target.struct_name.clone())
+            .or_default()
+            .push(index);
+        for trait_use in &target.traits {
+            let candidates = trait_impls.entry(trait_use.name.clone()).or_default();
+            if !candidates.contains(&index) {
+                candidates.push(index);
+            }
         }
     }
 
     let resolver = DependencyResolver {
-        model: &*model,
+        targets: &targets,
         by_name: &by_name,
         by_struct: &by_struct,
         trait_impls: &trait_impls,
+        imports,
     };
 
     let mut resolutions = Vec::with_capacity(model.beans.len());
-    let mut diagnostics = Vec::new();
     for (index, bean) in model.beans.iter().enumerate() {
         resolutions.push(resolver.resolve_bean(bean, index, &mut diagnostics));
     }
@@ -477,6 +509,91 @@ fn resolve_dependencies(model: &mut Model) {
     }
 }
 
+struct Target {
+    name: String,
+    struct_name: String,
+    effective_path: TokenStream,
+    proxied: bool,
+    primary: bool,
+    traits: Vec<TargetTrait>,
+    local_index: Option<usize>,
+}
+
+struct TargetTrait {
+    name: String,
+    proxy_supported: bool,
+}
+
+fn build_targets(
+    model: &Model,
+    imports: &ImportedPackages,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<Target> {
+    let mut targets = Vec::new();
+    let mut origins: HashMap<String, Option<SourceRef>> = HashMap::new();
+
+    for (index, bean) in model.beans.iter().enumerate() {
+        origins.insert(bean.name.clone(), Some(bean.source.clone()));
+        targets.push(Target {
+            name: bean.name.clone(),
+            struct_name: bean.struct_name.clone(),
+            effective_path: effective_type_path(bean),
+            proxied: bean.proxied,
+            primary: bean.primary,
+            traits: bean
+                .traits
+                .iter()
+                .map(|trait_use| TargetTrait {
+                    name: trait_use.name.clone(),
+                    proxy_supported: trait_use.proxy_supported,
+                })
+                .collect(),
+            local_index: Some(index),
+        });
+    }
+
+    for package in &imports.packages {
+        for bean in &package.beans {
+            if let Some(previous) = origins.insert(bean.name.clone(), None) {
+                let mut diagnostic = Diagnostic::error(
+                    "E0311",
+                    format!(
+                        "bean name `{}` is defined both locally and by imported crate `{}`; rename one",
+                        bean.name, package.crate_alias
+                    ),
+                );
+                if let Some(source) = previous {
+                    diagnostic = diagnostic.at(&source);
+                }
+                diagnostics.push(diagnostic);
+                continue;
+            }
+            if !bean.public {
+                continue;
+            }
+            let path = &bean.effective_path;
+            targets.push(Target {
+                name: bean.name.clone(),
+                struct_name: bean.struct_name.clone(),
+                effective_path: quote!(#path),
+                proxied: bean.proxied,
+                primary: bean.primary,
+                traits: bean
+                    .traits
+                    .iter()
+                    .map(|trait_use| TargetTrait {
+                        name: trait_use.name.clone(),
+                        proxy_supported: trait_use.proxy_supported,
+                    })
+                    .collect(),
+                local_index: None,
+            });
+        }
+    }
+
+    targets
+}
+
 struct Resolution {
     construction: Construction,
     dependencies: Vec<String>,
@@ -484,10 +601,11 @@ struct Resolution {
 }
 
 struct DependencyResolver<'a> {
-    model: &'a Model,
+    targets: &'a [Target],
     by_name: &'a HashMap<String, usize>,
-    by_struct: &'a HashMap<String, usize>,
+    by_struct: &'a HashMap<String, Vec<usize>>,
     trait_impls: &'a HashMap<String, Vec<usize>>,
+    imports: &'a ImportedPackages,
 }
 
 impl<'a> DependencyResolver<'a> {
@@ -681,13 +799,24 @@ impl<'a> DependencyResolver<'a> {
             match self.by_name.get(qualifier).copied() {
                 Some(index) => index,
                 None => {
-                    diagnostics.push(
-                        Diagnostic::error(
-                            "E0220",
-                            format!("bean `{}` injects unknown bean `{qualifier}`", owner.name),
-                        )
-                        .at(source),
-                    );
+                    let unexported = self.imports.packages.iter().find_map(|package| {
+                        package
+                            .beans
+                            .iter()
+                            .find(|bean| bean.name == qualifier && !bean.public)
+                            .map(|_| package.crate_alias.clone())
+                    });
+                    let message = match unexported {
+                        Some(crate_alias) => format!(
+                            "bean `{}` injects `{qualifier}`, but crate `{crate_alias}` does not export that bean (it is not `pub`)",
+                            owner.name
+                        ),
+                        None => format!(
+                            "bean `{}` injects unknown bean `{qualifier}`",
+                            owner.name
+                        ),
+                    };
+                    diagnostics.push(Diagnostic::error("E0220", message).at(source));
                     return ResolvedDependency::error();
                 }
             }
@@ -708,7 +837,7 @@ impl<'a> DependencyResolver<'a> {
                     Diagnostic::error(
                         "E0221",
                         format!(
-                            "bean `{}` requires a bean implementing trait `{trait_name}`, but none is defined",
+                            "bean `{}` requires a bean implementing trait `{trait_name}`, but none is defined or exported",
                             owner.name
                         ),
                     )
@@ -716,32 +845,44 @@ impl<'a> DependencyResolver<'a> {
                 );
                 return ResolvedDependency::error();
             }
-            match self.select_candidate(&candidates, trait_name, diagnostics, source) {
+            match self.select_candidate(
+                &candidates,
+                &format!("trait `{trait_name}`"),
+                diagnostics,
+                source,
+            ) {
                 Some(index) => index,
                 None => return ResolvedDependency::error(),
             }
         } else if let Some(concrete) = &dependency.concrete {
-            match self.by_struct.get(concrete).copied() {
-                Some(index) => index,
-                None => {
-                    if dependency.optional {
-                        return ResolvedDependency {
-                            expression: quote!(None),
-                            target: None,
-                        };
-                    }
-                    diagnostics.push(
-                        Diagnostic::error(
-                            "E0222",
-                            format!(
-                                "bean `{}` requires bean of type `{concrete}`, but none is defined",
-                                owner.name
-                            ),
-                        )
-                        .at(source),
-                    );
-                    return ResolvedDependency::error();
+            let candidates = self.by_struct.get(concrete).cloned().unwrap_or_default();
+            if candidates.is_empty() {
+                if dependency.optional {
+                    return ResolvedDependency {
+                        expression: quote!(None),
+                        target: None,
+                    };
                 }
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0222",
+                        format!(
+                            "bean `{}` requires bean of type `{concrete}`, but none is defined or exported",
+                            owner.name
+                        ),
+                    )
+                    .at(source),
+                );
+                return ResolvedDependency::error();
+            }
+            match self.select_candidate(
+                &candidates,
+                &format!("type `{concrete}`"),
+                diagnostics,
+                source,
+            ) {
+                Some(index) => index,
+                None => return ResolvedDependency::error(),
             }
         } else {
             diagnostics.push(
@@ -754,7 +895,8 @@ impl<'a> DependencyResolver<'a> {
             return ResolvedDependency::error();
         };
 
-        if target_index == owner_index {
+        let target = &self.targets[target_index];
+        if target.local_index == Some(owner_index) {
             diagnostics.push(
                 Diagnostic::error(
                     "E0224",
@@ -765,7 +907,6 @@ impl<'a> DependencyResolver<'a> {
             return ResolvedDependency::error();
         }
 
-        let target = &self.model.beans[target_index];
         if qualifier.is_some() {
             if let Some(concrete) = &dependency.concrete {
                 if &target.struct_name != concrete {
@@ -829,7 +970,7 @@ impl<'a> DependencyResolver<'a> {
         }
 
         let target_name = target.name.clone();
-        let target_type = effective_type_path(target);
+        let target_type = &target.effective_path;
         let arc_type = &dependency.arc_type;
         let expression = if dependency.optional {
             quote! {
@@ -860,17 +1001,20 @@ impl<'a> DependencyResolver<'a> {
     fn select_candidate(
         &self,
         candidates: &[usize],
-        trait_name: &str,
+        description: &str,
         diagnostics: &mut Vec<Diagnostic>,
         source: &SourceRef,
     ) -> Option<usize> {
+        let mut candidates = candidates.to_vec();
+        candidates.sort_unstable();
+        candidates.dedup();
         if candidates.len() == 1 {
             return Some(candidates[0]);
         }
         let primaries: Vec<usize> = candidates
             .iter()
             .copied()
-            .filter(|index| self.model.beans[*index].primary)
+            .filter(|index| self.targets[*index].primary)
             .collect();
         if primaries.len() == 1 {
             return Some(primaries[0]);
@@ -879,10 +1023,10 @@ impl<'a> DependencyResolver<'a> {
             Diagnostic::error(
                 "E0228",
                 format!(
-                    "multiple beans implement trait `{trait_name}` ({}); mark one #[primary] or use #[inject(bean = \"...\")]",
+                    "multiple beans match {description} ({}); mark one #[primary] or use #[inject(bean = \"...\")]",
                     candidates
                         .iter()
-                        .map(|index| self.model.beans[*index].name.clone())
+                        .map(|index| self.targets[*index].name.clone())
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),

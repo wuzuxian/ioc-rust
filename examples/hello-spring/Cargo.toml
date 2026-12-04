@@ -7,4 +7,5 @@ license.workspace = true
 
 [dependencies]
 spring = { path = "../../crates/spring" }
+greeting-lib = { path = "../greeting-lib" }
 serde = { workspace = true }

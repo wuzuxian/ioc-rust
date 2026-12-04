@@ -360,3 +360,197 @@ fn constructor_injection_is_generated() {
     let code = outcome.code.unwrap();
     assert!(code.contains("Consumer :: new") || code.contains("Consumer::new"));
 }
+
+fn library_metadata(source: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let metadata = outcome.metadata.expect("metadata should be exported");
+    let path = directory.path().join("src/generated/beans.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, metadata).unwrap();
+    (directory, path)
+}
+
+#[test]
+fn imports_library_beans_and_generates_cross_crate_injection() {
+    let (_library, metadata_path) = library_metadata(
+        r#"
+        use spring::prelude::*;
+        pub trait LibTrait: Send + Sync {
+            fn value(&self) -> String;
+        }
+        #[service(name = "libBean")]
+        pub struct LibImpl;
+        impl LibTrait for LibImpl {
+            fn value(&self) -> String { "lib".to_string() }
+        }
+        "#,
+    );
+
+    let app = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct AppConsumer {
+            #[inject]
+            pub(crate) lib: Arc<dyn LibTrait>,
+        }
+        "#,
+    );
+    let mut options = GeneratorOptions::new(app.path());
+    options.imports = vec![spring_codegen::ImportSpec {
+        crate_alias: "lib_alias".to_string(),
+        metadata_path,
+    }];
+    let outcome = generate(&options);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    assert_eq!(outcome.imported.len(), 1);
+    assert_eq!(outcome.imported[0].crate_alias, "lib_alias");
+    let code = outcome.code.unwrap();
+    assert!(
+        code.contains(":: lib_alias :: generated :: definitions")
+            || code.contains("::lib_alias::generated::definitions")
+    );
+    assert!(code.contains("libBean"));
+    assert!(
+        code.contains(":: lib_alias :: beans :: LibTrait")
+            || code.contains("::lib_alias::beans::LibTrait")
+    );
+}
+
+#[test]
+fn local_and_imported_bean_name_collision_is_reported() {
+    let (_library, metadata_path) = library_metadata(
+        r#"
+        use spring::prelude::*;
+        #[service(name = "libBean")]
+        pub struct LibImpl;
+        "#,
+    );
+    let app = project(
+        r#"
+        use spring::prelude::*;
+        #[service(name = "libBean")]
+        pub struct LocalBean;
+        "#,
+    );
+    let mut options = GeneratorOptions::new(app.path());
+    options.imports = vec![spring_codegen::ImportSpec {
+        crate_alias: "lib_alias".to_string(),
+        metadata_path,
+    }];
+    let outcome = generate(&options);
+    assert_error(&outcome, "E0311");
+}
+
+#[test]
+fn non_public_library_beans_are_registered_but_not_injectable() {
+    let (_library, metadata_path) = library_metadata(
+        r#"
+        use spring::prelude::*;
+        pub trait LibTrait: Send + Sync {
+            fn value(&self) -> String;
+        }
+        #[service(name = "libBean")]
+        pub(crate) struct LibImpl;
+        impl LibTrait for LibImpl {
+            fn value(&self) -> String { "lib".to_string() }
+        }
+        "#,
+    );
+    let app = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct AppConsumer {
+            #[inject]
+            pub(crate) lib: Arc<dyn LibTrait>,
+        }
+        "#,
+    );
+    let mut options = GeneratorOptions::new(app.path());
+    options.imports = vec![spring_codegen::ImportSpec {
+        crate_alias: "lib_alias".to_string(),
+        metadata_path,
+    }];
+    let outcome = generate(&options);
+    assert_error(&outcome, "E0221");
+}
+
+#[test]
+fn metadata_marks_public_traits_and_definitions_path() {
+    let library = project(
+        r#"
+        use spring::prelude::*;
+        pub trait LibTrait: Send + Sync {
+            fn value(&self) -> String;
+        }
+        #[service(name = "libBean")]
+        pub struct LibImpl;
+        impl LibTrait for LibImpl {
+            fn value(&self) -> String { "lib".to_string() }
+        }
+        "#,
+    );
+    let outcome = outcome(&library);
+    let metadata: serde_json::Value =
+        serde_json::from_str(&outcome.metadata.expect("metadata")).unwrap();
+    assert_eq!(metadata["schema"], 1);
+    assert_eq!(metadata["definitions_path"], "generated::definitions");
+    let bean = &metadata["beans"][0];
+    assert_eq!(bean["name"], "libBean");
+    assert_eq!(bean["public"], true);
+    assert_eq!(bean["traits"][0]["name"], "LibTrait");
+    assert_eq!(bean["traits"][0]["path"], "beans::LibTrait");
+}
+
+#[test]
+fn exported_proxy_types_are_used_for_cross_crate_injection() {
+    let (_library, metadata_path) = library_metadata(
+        r#"
+        use spring::prelude::*;
+        pub trait LibTrait: Send + Sync {
+            fn run(&self) -> SpringResult<String>;
+        }
+        #[service(name = "libBean")]
+        pub struct LibImpl;
+        impl LibTrait for LibImpl {
+            fn run(&self) -> SpringResult<String> { Ok("lib".to_string()) }
+        }
+        #[aspect]
+        pub struct LibAspect;
+        impl LibAspect {
+            #[around("LibTrait.run")]
+            pub(crate) fn around(
+                &self,
+                pjp: &ProceedingJoinPoint<'_>,
+            ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+                pjp.proceed()
+            }
+        }
+        "#,
+    );
+    let app = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct AppConsumer {
+            #[inject]
+            pub(crate) lib: Arc<dyn LibTrait>,
+        }
+        "#,
+    );
+    let mut options = GeneratorOptions::new(app.path());
+    options.imports = vec![spring_codegen::ImportSpec {
+        crate_alias: "lib_alias".to_string(),
+        metadata_path,
+    }];
+    let outcome = generate(&options);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = outcome.code.unwrap();
+    assert!(
+        code.contains(":: lib_alias :: generated :: LibImplProxy")
+            || code.contains("::lib_alias::generated::LibImplProxy")
+    );
+}

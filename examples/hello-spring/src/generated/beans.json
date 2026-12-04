@@ -1,0 +1,133 @@
+{
+  "beans": [
+    {
+      "accessor": "generated::get_greeting_service",
+      "config_keys": [
+        "greeting.prefix",
+        "greeting.punctuation"
+      ],
+      "dependencies": [
+        "loggingAspect",
+        "inMemoryGreetingRepository"
+      ],
+      "effective_path": "generated::GreetingServiceImplProxy",
+      "lazy": false,
+      "name": "greetingService",
+      "primary": false,
+      "proxied": true,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:10:12",
+      "struct_name": "GreetingServiceImpl",
+      "traits": [
+        {
+          "name": "GreetingService",
+          "path": "beans::GreetingService",
+          "proxy_supported": true
+        }
+      ],
+      "type_path": "beans::GreetingServiceImpl"
+    },
+    {
+      "accessor": "generated::get_greeting_announcer",
+      "config_keys": [],
+      "dependencies": [
+        "inMemoryGreetingRepository"
+      ],
+      "effective_path": "beans::GreetingAnnouncer",
+      "lazy": false,
+      "name": "greetingAnnouncer",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:41:12",
+      "struct_name": "GreetingAnnouncer",
+      "traits": [],
+      "type_path": "beans::GreetingAnnouncer"
+    },
+    {
+      "accessor": "generated::get_request_id",
+      "config_keys": [
+        "request.prefix"
+      ],
+      "dependencies": [],
+      "effective_path": "beans::RequestId",
+      "lazy": false,
+      "name": "requestId",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "prototype",
+      "source": "src/beans.rs:57:12",
+      "struct_name": "RequestId",
+      "traits": [],
+      "type_path": "beans::RequestId"
+    },
+    {
+      "accessor": "generated::get_app_settings",
+      "config_keys": [
+        "app"
+      ],
+      "dependencies": [],
+      "effective_path": "beans::AppSettings",
+      "lazy": false,
+      "name": "appSettings",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "configuration",
+      "scope": "singleton",
+      "source": "src/beans.rs:65:12",
+      "struct_name": "AppSettings",
+      "traits": [],
+      "type_path": "beans::AppSettings"
+    },
+    {
+      "accessor": "generated::get_audit_log",
+      "config_keys": [
+        "audit.enabled"
+      ],
+      "dependencies": [],
+      "effective_path": "beans::AuditLog",
+      "lazy": false,
+      "name": "auditLog",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:72:12",
+      "struct_name": "AuditLog",
+      "traits": [],
+      "type_path": "beans::AuditLog"
+    },
+    {
+      "accessor": "generated::get_logging_aspect",
+      "config_keys": [],
+      "dependencies": [
+        "auditLog"
+      ],
+      "effective_path": "beans::LoggingAspect",
+      "lazy": false,
+      "name": "loggingAspect",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "aspect",
+      "scope": "singleton",
+      "source": "src/beans.rs:86:12",
+      "struct_name": "LoggingAspect",
+      "traits": [],
+      "type_path": "beans::LoggingAspect"
+    }
+  ],
+  "definitions_path": "generated::definitions",
+  "generator": "cargo-spring",
+  "module": "generated",
+  "package": "hello-spring",
+  "schema": 1
+}

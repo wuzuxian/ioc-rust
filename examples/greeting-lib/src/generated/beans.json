@@ -1,0 +1,34 @@
+{
+  "beans": [
+    {
+      "accessor": "generated::get_in_memory_greeting_repository",
+      "config_keys": [
+        "greeting.name"
+      ],
+      "dependencies": [],
+      "effective_path": "repository::InMemoryGreetingRepository",
+      "lazy": false,
+      "name": "inMemoryGreetingRepository",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "repository",
+      "scope": "singleton",
+      "source": "src/repository.rs:8:12",
+      "struct_name": "InMemoryGreetingRepository",
+      "traits": [
+        {
+          "name": "GreetingRepository",
+          "path": "repository::GreetingRepository",
+          "proxy_supported": true
+        }
+      ],
+      "type_path": "repository::InMemoryGreetingRepository"
+    }
+  ],
+  "definitions_path": "generated::definitions",
+  "generator": "cargo-spring",
+  "module": "generated",
+  "package": "greeting-lib",
+  "schema": 1
+}
