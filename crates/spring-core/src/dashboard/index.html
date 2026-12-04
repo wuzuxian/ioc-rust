@@ -1,0 +1,1461 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spring Rust Console</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #070a12;
+    --bg-soft: #0b1020;
+    --panel: #0d1322;
+    --panel-2: #111a2c;
+    --panel-3: #162135;
+    --border: rgba(148, 163, 184, 0.14);
+    --border-strong: rgba(148, 163, 184, 0.28);
+    --text: #e7ebf3;
+    --muted: #94a3b8;
+    --faint: #64748b;
+    --accent: #8b5cf6;
+    --accent-soft: rgba(139, 92, 246, 0.16);
+    --cyan: #22d3ee;
+    --cyan-soft: rgba(34, 211, 238, 0.14);
+    --green: #34d399;
+    --green-soft: rgba(52, 211, 153, 0.14);
+    --amber: #fbbf24;
+    --amber-soft: rgba(251, 191, 36, 0.14);
+    --red: #fb7185;
+    --red-soft: rgba(251, 113, 133, 0.14);
+    --blue: #60a5fa;
+    --blue-soft: rgba(96, 165, 250, 0.14);
+    --shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+    --radius: 14px;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  html[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f5f7fc;
+    --bg-soft: #eef2fa;
+    --panel: #ffffff;
+    --panel-2: #f8fafc;
+    --panel-3: #eef2f8;
+    --border: rgba(15, 23, 42, 0.1);
+    --border-strong: rgba(15, 23, 42, 0.2);
+    --text: #0f172a;
+    --muted: #526179;
+    --faint: #7c8aa3;
+    --accent: #7c3aed;
+    --accent-soft: rgba(124, 58, 237, 0.1);
+    --cyan: #0891b2;
+    --cyan-soft: rgba(8, 145, 178, 0.1);
+    --green: #059669;
+    --green-soft: rgba(5, 150, 105, 0.1);
+    --amber: #b45309;
+    --amber-soft: rgba(180, 83, 9, 0.1);
+    --red: #e11d48;
+    --red-soft: rgba(225, 29, 72, 0.1);
+    --blue: #2563eb;
+    --blue-soft: rgba(37, 99, 235, 0.1);
+    --shadow: 0 18px 50px rgba(15, 23, 42, 0.08);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    font-family: var(--sans);
+    background:
+      radial-gradient(1000px 600px at 12% -10%, rgba(139, 92, 246, 0.12), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgba(34, 211, 238, 0.08), transparent 55%),
+      var(--bg);
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select { font: inherit; }
+  button { cursor: pointer; }
+  a { color: inherit; }
+  ::selection { background: var(--accent-soft); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: var(--panel-3); border-radius: 8px; border: 2px solid var(--bg); }
+  ::-webkit-scrollbar-track { background: transparent; }
+  .mono { font-family: var(--mono); }
+  .muted { color: var(--muted); }
+  .faint { color: var(--faint); }
+  .topbar {
+    position: sticky; top: 0; z-index: 30;
+    height: 66px; padding: 0 22px;
+    display: flex; align-items: center; gap: 22px;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(16px);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 210px; }
+  .logo {
+    width: 34px; height: 34px; border-radius: 10px;
+    display: grid; place-items: center;
+    background: linear-gradient(135deg, var(--accent), var(--cyan));
+    color: #fff; font-weight: 800; font-size: 17px;
+    box-shadow: 0 8px 24px rgba(139, 92, 246, 0.35);
+    letter-spacing: -0.5px;
+  }
+  .brand-name { font-weight: 650; letter-spacing: 0.2px; }
+  .brand-sub { font-size: 11px; color: var(--faint); letter-spacing: 0.4px; text-transform: uppercase; }
+  .top-stats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .stat-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 10px; border-radius: 999px;
+    background: var(--panel); border: 1px solid var(--border);
+    font-size: 12px; color: var(--muted);
+    white-space: nowrap;
+  }
+  .stat-pill strong { color: var(--text); font-weight: 600; font-family: var(--mono); font-size: 12px; }
+  .connection-dot, .status-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--faint) 18%, transparent);
+  }
+  .connection-dot.online, .status-dot.created { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+  .connection-dot.offline, .status-dot.failed { background: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
+  .status-dot.creating { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-soft); animation: pulse 1.4s infinite; }
+  .status-dot.defined { background: var(--faint); box-shadow: 0 0 0 3px color-mix(in srgb, var(--faint) 15%, transparent); }
+  .status-dot.prototype { background: var(--cyan); box-shadow: 0 0 0 3px var(--cyan-soft); }
+  .top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .icon-btn, .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    border: 1px solid var(--border); border-radius: 9px;
+    background: var(--panel); color: var(--muted);
+    height: 34px; padding: 0 11px; transition: border-color .15s, color .15s, background .15s, transform .1s;
+  }
+  .icon-btn:hover, .btn:hover { color: var(--text); border-color: var(--border-strong); background: var(--panel-2); }
+  .btn:active, .icon-btn:active { transform: translateY(1px); }
+  .btn.primary {
+    color: #fff; border-color: transparent;
+    background: linear-gradient(135deg, var(--accent), #6d28d9);
+    box-shadow: 0 8px 20px rgba(139, 92, 246, 0.22);
+  }
+  .btn.primary:hover { filter: brightness(1.06); background: linear-gradient(135deg, var(--accent), #6d28d9); }
+  .btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 30%, transparent); background: var(--red-soft); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+  .toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); user-select: none; }
+  .switch { position: relative; width: 34px; height: 20px; border-radius: 999px; background: var(--panel-3); border: 1px solid var(--border); transition: background .2s; }
+  .switch::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: transform .2s, background .2s; }
+  input:checked + .switch { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  input:checked + .switch::after { transform: translateX(14px); background: var(--accent); }
+  .layout { display: grid; grid-template-columns: 312px minmax(0, 1fr); min-height: calc(100vh - 66px); }
+  .sidebar {
+    position: sticky; top: 66px; height: calc(100vh - 66px);
+    display: flex; flex-direction: column; min-height: 0;
+    border-right: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg-soft) 70%, transparent);
+  }
+  .sidebar-head { padding: 16px 16px 10px; display: grid; gap: 10px; }
+  .search-wrap { position: relative; }
+  .search-wrap svg { position: absolute; left: 10px; top: 10px; width: 15px; height: 15px; color: var(--faint); pointer-events: none; }
+  .search {
+    width: 100%; height: 36px; padding: 0 10px 0 33px;
+    color: var(--text); background: var(--panel);
+    border: 1px solid var(--border); border-radius: 9px; outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .search:focus { border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .search::placeholder { color: var(--faint); }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    border: 1px solid var(--border); background: transparent; color: var(--muted);
+    border-radius: 999px; padding: 3px 9px; font-size: 11px; line-height: 1.5;
+    transition: all .15s;
+  }
+  .chip:hover { color: var(--text); border-color: var(--border-strong); }
+  .chip.active { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+  .bean-list { flex: 1; overflow: auto; padding: 4px 10px 18px; display: flex; flex-direction: column; gap: 4px; }
+  .bean-item {
+    width: 100%; text-align: left; border: 1px solid transparent; background: transparent;
+    border-radius: 10px; padding: 9px 10px; color: var(--text);
+    display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 10px; align-items: start;
+    transition: background .12s, border-color .12s;
+  }
+  .bean-item:hover { background: var(--panel); border-color: var(--border); }
+  .bean-item.selected { background: linear-gradient(100deg, var(--accent-soft), transparent 75%); border-color: color-mix(in srgb, var(--accent) 34%, transparent); }
+  .bean-item .status-dot { margin-top: 6px; }
+  .bean-name { display: block; font-family: var(--mono); font-size: 12.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bean-type { display: block; color: var(--faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
+  .bean-meta { display: flex; gap: 4px; align-items: center; margin-top: 5px; flex-wrap: wrap; }
+  .mini-tag { font-size: 9.5px; letter-spacing: .3px; text-transform: uppercase; color: var(--faint); border: 1px solid var(--border); padding: 1px 5px; border-radius: 4px; }
+  .mini-tag.aop { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: var(--accent-soft); }
+  .mini-tag.proto { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 35%, transparent); background: var(--cyan-soft); }
+  .mini-tag.failed { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, transparent); background: var(--red-soft); }
+  .bean-side { font-size: 10px; color: var(--faint); text-align: right; padding-top: 1px; }
+  .sidebar-foot {
+    border-top: 1px solid var(--border); padding: 10px 16px;
+    display: flex; justify-content: space-between; color: var(--faint); font-size: 11px;
+  }
+  .content { min-width: 0; padding: 22px 26px 60px; max-width: 1500px; }
+  .tabs {
+    display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+    overflow-x: auto; scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    border: 0; background: transparent; color: var(--muted); padding: 10px 13px 11px;
+    border-bottom: 2px solid transparent; font-size: 12.5px; white-space: nowrap;
+    display: inline-flex; gap: 7px; align-items: center; transition: color .15s, border-color .15s;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--text); border-color: var(--accent); }
+  .tab .count { font-family: var(--mono); font-size: 10px; color: var(--faint); background: var(--panel-2); border: 1px solid var(--border); padding: 0 6px; border-radius: 999px; }
+  .view { animation: fade .18s ease-out; }
+  .grid { display: grid; gap: 14px; }
+  .metrics { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .metric {
+    position: relative; overflow: hidden; padding: 16px;
+    background: linear-gradient(180deg, var(--panel), color-mix(in srgb, var(--panel) 88%, var(--bg)));
+    border: 1px solid var(--border); border-radius: var(--radius);
+  }
+  .metric::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 2px; background: var(--accent); opacity: .7; }
+  .metric.green::before { background: var(--green); }
+  .metric.red::before { background: var(--red); }
+  .metric.amber::before { background: var(--amber); }
+  .metric.cyan::before { background: var(--cyan); }
+  .metric.blue::before { background: var(--blue); }
+  .metric-label { color: var(--muted); font-size: 11.5px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .metric-value { font-family: var(--mono); font-size: 27px; font-weight: 600; letter-spacing: -1px; margin-top: 8px; line-height: 1.1; }
+  .metric-hint { color: var(--faint); font-size: 10.5px; margin-top: 5px; }
+  .two-col { grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr); }
+  .panel {
+    background: color-mix(in srgb, var(--panel) 96%, transparent);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 18px; min-width: 0;
+  }
+  .panel-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+  .panel-title { font-size: 13px; font-weight: 600; letter-spacing: .1px; }
+  .panel-sub { color: var(--faint); font-size: 11px; }
+  .panel-head .spacer { flex: 1; }
+  .hero {
+    position: relative; overflow: hidden;
+    padding: 24px; border: 1px solid var(--border); border-radius: 18px;
+    background:
+      radial-gradient(700px 260px at 0% 0%, var(--accent-soft), transparent 60%),
+      radial-gradient(500px 220px at 100% 100%, var(--cyan-soft), transparent 65%),
+      var(--panel);
+  }
+  .hero::after {
+    content: ""; position: absolute; right: -40px; top: -80px; width: 280px; height: 280px;
+    border-radius: 50%; border: 1px solid var(--border); opacity: .6;
+  }
+  .eyebrow { color: var(--accent); font-size: 10.5px; letter-spacing: 1.6px; text-transform: uppercase; font-weight: 650; }
+  .hero h1 { margin: 8px 0 4px; font-size: clamp(22px, 3vw, 32px); letter-spacing: -0.8px; font-weight: 680; }
+  .hero p { margin: 0; color: var(--muted); font-size: 13px; max-width: 700px; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .hero-meta .stat-pill { background: color-mix(in srgb, var(--panel-2) 86%, transparent); }
+  .event-list { display: flex; flex-direction: column; }
+  .event {
+    display: grid; grid-template-columns: 76px 84px minmax(0, 1fr); gap: 10px;
+    padding: 9px 2px; border-bottom: 1px dashed var(--border); align-items: baseline;
+  }
+  .event:last-child { border-bottom: 0; }
+  .event-time { color: var(--faint); font-size: 10.5px; font-family: var(--mono); white-space: nowrap; }
+  .event-kind {
+    display: inline-flex; width: fit-content; font-size: 9.5px; text-transform: uppercase; letter-spacing: .5px;
+    padding: 2px 6px; border-radius: 4px; background: var(--panel-2); color: var(--muted);
+    border: 1px solid var(--border); white-space: nowrap;
+  }
+  .event-kind.created { color: var(--green); background: var(--green-soft); border-color: transparent; }
+  .event-kind.creating { color: var(--amber); background: var(--amber-soft); border-color: transparent; }
+  .event-kind.failed, .event-kind.dashboard_error { color: var(--red); background: var(--red-soft); border-color: transparent; }
+  .event-kind.refresh { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+  .event-kind.definition { color: var(--blue); background: var(--blue-soft); border-color: transparent; }
+  .event-kind.config, .event-kind.dashboard, .event-kind.started, .event-kind.startup { color: var(--cyan); background: var(--cyan-soft); border-color: transparent; }
+  .event-main { min-width: 0; font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
+  .event-main .bean-link { font-family: var(--mono); font-size: 11px; color: var(--accent); margin-right: 6px; }
+  .event-duration { color: var(--faint); font-size: 10px; font-family: var(--mono); margin-left: 6px; }
+  .bean-link {
+    border: 0; padding: 0; background: transparent; color: var(--accent); font: inherit;
+    text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
+    transition: text-decoration-color .15s; cursor: pointer;
+  }
+  .bean-link:hover { text-decoration-color: currentColor; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    border-radius: 6px; padding: 2px 7px; font-size: 10.5px; line-height: 1.6;
+    background: var(--panel-2); color: var(--muted); border: 1px solid var(--border);
+    text-transform: lowercase; white-space: nowrap;
+  }
+  .badge.role { text-transform: uppercase; letter-spacing: .55px; font-size: 9.5px; }
+  .badge.service { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+  .badge.repository { color: var(--cyan); background: var(--cyan-soft); border-color: transparent; }
+  .badge.controller { color: var(--blue); background: var(--blue-soft); border-color: transparent; }
+  .badge.configuration { color: var(--amber); background: var(--amber-soft); border-color: transparent; }
+  .badge.aspect { color: #f0abfc; background: rgba(240, 171, 252, .1); border-color: transparent; }
+  .badge.component { color: var(--muted); }
+  .badge.status-created { color: var(--green); background: var(--green-soft); border-color: transparent; }
+  .badge.status-failed { color: var(--red); background: var(--red-soft); border-color: transparent; }
+  .badge.status-creating { color: var(--amber); background: var(--amber-soft); border-color: transparent; }
+  .badge.status-defined { color: var(--faint); }
+  .badge.status-prototype { color: var(--cyan); background: var(--cyan-soft); border-color: transparent; }
+  .badge.aop { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+  .bean-header { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+  .bean-header h2 { margin: 0; font-family: var(--mono); font-size: 22px; letter-spacing: -0.5px; overflow-wrap: anywhere; }
+  .bean-header .type { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .bean-badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .bean-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 22px; margin-top: 20px; }
+  .meta-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px; padding: 9px 0; border-bottom: 1px dashed var(--border); align-items: baseline; }
+  .meta-label { color: var(--faint); font-size: 10.5px; text-transform: uppercase; letter-spacing: .55px; }
+  .meta-value { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+  .meta-value.plain { font-family: var(--sans); font-size: 12px; }
+  .runtime-meta .meta-grid { grid-template-columns: 1fr; }
+  .runtime-meta .meta-row { grid-template-columns: 92px minmax(0, 1fr); }
+  .chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip-row .badge { font-family: var(--mono); }
+  .error-box {
+    margin-top: 16px; border: 1px solid color-mix(in srgb, var(--red) 32%, transparent);
+    background: var(--red-soft); border-radius: 10px; padding: 12px 14px;
+    color: var(--red); font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere;
+  }
+  .empty {
+    display: grid; place-items: center; min-height: 260px; text-align: center;
+    color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius);
+    padding: 32px; background: color-mix(in srgb, var(--panel) 55%, transparent);
+  }
+  .empty strong { display: block; color: var(--text); margin-bottom: 5px; font-size: 13px; }
+  .empty p { margin: 0; font-size: 12px; max-width: 420px; }
+  .empty .btn { margin-top: 14px; }
+  .empty-icon { width: 38px; height: 38px; color: var(--faint); margin-bottom: 10px; opacity: .85; }
+  .graph-wrap { position: relative; border-radius: 12px; overflow: auto; border: 1px solid var(--border); background: radial-gradient(var(--border) 1px, transparent 1px), var(--panel-2); background-size: 18px 18px; }
+  .graph-wrap svg { display: block; width: 100%; min-width: 720px; height: auto; }
+  .graph-node rect { fill: var(--panel); stroke: var(--border-strong); stroke-width: 1; }
+  .graph-node.created rect { stroke: color-mix(in srgb, var(--green) 55%, transparent); }
+  .graph-node.failed rect { stroke: color-mix(in srgb, var(--red) 65%, transparent); }
+  .graph-node.creating rect { stroke: color-mix(in srgb, var(--amber) 65%, transparent); }
+  .graph-node.prototype rect { stroke: color-mix(in srgb, var(--cyan) 55%, transparent); }
+  .graph-node { cursor: pointer; }
+  .graph-node:hover rect { stroke: var(--accent); filter: drop-shadow(0 0 8px var(--accent-soft)); }
+  .graph-node text { fill: var(--text); font-family: var(--mono); font-size: 11px; pointer-events: none; }
+  .graph-node .node-type { fill: var(--faint); font-size: 9px; }
+  .graph-edge { fill: none; stroke: var(--border-strong); stroke-width: 1.2; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin-top: 12px; color: var(--faint); font-size: 10.5px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+  .legend .created { background: var(--green); }
+  .legend .creating { background: var(--amber); }
+  .legend .failed { background: var(--red); }
+  .legend .prototype { background: var(--cyan); }
+  .legend .defined { background: var(--faint); }
+  .event-filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .event-row-full { display: grid; grid-template-columns: 74px 92px minmax(0, 1fr); gap: 12px; align-items: start; padding: 10px 0; border-bottom: 1px dashed var(--border); }
+  .event-row-full:last-child { border: 0; }
+  .event-row-full .event-main { font-size: 12.5px; }
+  .event-row-full .thread { color: var(--faint); font-size: 10px; margin-left: 5px; font-family: var(--mono); }
+  .tree { font-family: var(--mono); font-size: 11.5px; }
+  .tree details { margin-left: 12px; }
+  .tree details > summary { cursor: pointer; color: var(--text); padding: 2px 0; list-style: none; }
+  .tree details > summary::-webkit-details-marker { display: none; }
+  .tree details > summary::before { content: "▸"; color: var(--faint); display: inline-block; width: 14px; transition: transform .12s; }
+  .tree details[open] > summary::before { transform: rotate(90deg); }
+  .tree .key { color: var(--cyan); }
+  .tree .value { color: var(--text); }
+  .tree .value.string { color: var(--green); }
+  .tree .value.number { color: var(--amber); }
+  .tree .value.boolean { color: var(--accent); }
+  .tree .value.null { color: var(--faint); }
+  .tree .value.secret { color: var(--red); }
+  .tree .leaf { padding: 2px 0 2px 14px; overflow-wrap: anywhere; }
+  .tree .leaf .path { color: var(--faint); }
+  .config-search { max-width: 320px; }
+  .aspect-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .aspect-card { border: 1px solid var(--border); border-radius: 12px; padding: 16px; background: var(--panel); }
+  .aspect-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .aspect-method { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+  .pointcut {
+    margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+    background: var(--panel-2); color: var(--cyan); font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere;
+  }
+  .aspect-foot { margin-top: 12px; display: flex; justify-content: space-between; gap: 10px; color: var(--faint); font-size: 10.5px; }
+  .notice {
+    display: flex; gap: 10px; padding: 12px 14px; border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--amber) 28%, transparent);
+    background: var(--amber-soft); color: var(--amber); font-size: 11.5px; margin-top: 14px;
+  }
+  .notice svg { width: 15px; height: 15px; flex: none; margin-top: 1px; }
+  .banner {
+    display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 16px;
+    border: 1px solid color-mix(in srgb, var(--red) 30%, transparent); background: var(--red-soft);
+    color: var(--red); border-radius: 10px; font-size: 12px;
+  }
+  .banner .btn { margin-left: auto; height: 28px; color: var(--red); border-color: color-mix(in srgb, var(--red) 30%, transparent); }
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; z-index: 100;
+    max-width: min(420px, calc(100vw - 40px)); padding: 12px 15px;
+    border-radius: 10px; border: 1px solid var(--border-strong); background: var(--panel);
+    box-shadow: var(--shadow); color: var(--text); font-size: 12.5px;
+    transform: translateY(10px); opacity: 0; pointer-events: none; transition: all .2s;
+  }
+  .toast.show { transform: translateY(0); opacity: 1; }
+  .toast.error { border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+  .toast.success { border-color: color-mix(in srgb, var(--green) 45%, transparent); }
+  .spinner { width: 13px; height: 13px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; display: inline-block; }
+  .skel { border-radius: 8px; background: linear-gradient(90deg, var(--panel-2), var(--panel-3), var(--panel-2)); background-size: 200% 100%; animation: shimmer 1.3s infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+  @keyframes fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+  @media (max-width: 1180px) {
+    .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .two-col { grid-template-columns: 1fr; }
+    .aspect-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 900px) {
+    .topbar { gap: 12px; padding: 0 14px; }
+    .brand { min-width: 0; }
+    .brand-sub { display: none; }
+    .top-stats .stat-pill.hide-mobile { display: none; }
+    .layout { grid-template-columns: 1fr; }
+    .sidebar { position: relative; top: 0; height: auto; max-height: 44vh; border-right: 0; border-bottom: 1px solid var(--border); }
+    .content { padding: 16px 14px 50px; }
+    .meta-grid { grid-template-columns: 1fr; }
+    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 560px) {
+    .topbar { height: auto; min-height: 62px; flex-wrap: wrap; padding: 9px 12px; }
+    .top-actions { width: 100%; justify-content: flex-end; }
+    .layout { min-height: auto; }
+    .metrics { grid-template-columns: 1fr 1fr; }
+    .bean-actions { width: 100%; margin-left: 0; }
+    .event, .event-row-full { grid-template-columns: 64px 76px minmax(0, 1fr); gap: 7px; }
+    .hero { padding: 18px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">S</div>
+      <div>
+        <div class="brand-name">Spring <span class="faint">/</span> Rust</div>
+        <div class="brand-sub">IoC · AOP · Console</div>
+      </div>
+    </div>
+    <div class="top-stats">
+      <span class="stat-pill"><span id="connection-dot" class="connection-dot"></span><span id="connection-label">connecting</span></span>
+      <span class="stat-pill hide-mobile">uptime <strong id="top-uptime">—</strong></span>
+      <span class="stat-pill hide-mobile">beans <strong id="top-beans">—</strong></span>
+      <span class="stat-pill hide-mobile">created <strong id="top-created">—</strong></span>
+      <span class="stat-pill hide-mobile">failed <strong id="top-failed">—</strong></span>
+    </div>
+    <div class="top-actions">
+      <label class="toggle" title="Refresh every 2 seconds">
+        <input id="auto-refresh" type="checkbox" hidden checked>
+        <span class="switch"></span>
+        auto
+      </label>
+      <button id="theme-toggle" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/><circle cx="12" cy="12" r="3.5"/></svg>
+      </button>
+      <button id="refresh-btn" class="icon-btn" title="Refresh" aria-label="Refresh">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+          <input id="bean-search" class="search" type="search" placeholder="Search beans, types, dependencies" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="filters" id="status-filters">
+          <button class="chip active" data-filter="all">All</button>
+          <button class="chip" data-filter="created">Created</button>
+          <button class="chip" data-filter="defined">Defined</button>
+          <button class="chip" data-filter="prototype">Prototype</button>
+          <button class="chip" data-filter="failed">Failed</button>
+        </div>
+        <div class="filters" id="role-filters">
+          <button class="chip active" data-role="all">All roles</button>
+          <button class="chip" data-role="service">Services</button>
+          <button class="chip" data-role="repository">Repos</button>
+          <button class="chip" data-role="aspect">Aspects</button>
+          <button class="chip" data-role="configuration">Config</button>
+        </div>
+      </div>
+      <div id="bean-list" class="bean-list" aria-live="polite"></div>
+      <div class="sidebar-foot">
+        <span id="bean-count">0 beans</span>
+        <span>localhost only</span>
+      </div>
+    </aside>
+
+    <main class="content">
+      <div id="connection-banner"></div>
+      <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+        <button class="tab" data-tab="overview" role="tab">Overview</button>
+        <button class="tab" data-tab="bean" role="tab">Bean</button>
+        <button class="tab" data-tab="graph" role="tab">Dependency graph</button>
+        <button class="tab" data-tab="events" role="tab">Events <span class="count" id="events-count">0</span></button>
+        <button class="tab" data-tab="config" role="tab">Configuration</button>
+        <button class="tab" data-tab="aspects" role="tab">Aspects <span class="count" id="aspects-count">0</span></button>
+      </nav>
+      <section id="view" class="view" role="tabpanel"></section>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</div>
+<script>
+(() => {
+  "use strict";
+
+  const state = {
+    overview: null,
+    beans: [],
+    aspects: [],
+    events: [],
+    lastEventId: 0,
+    selected: null,
+    tab: "overview",
+    search: "",
+    statusFilter: "all",
+    roleFilter: "all",
+    eventFilter: "all",
+    autoRefresh: true,
+    loading: false,
+    connected: true,
+    lastError: null,
+    actionBusy: null,
+    config: null,
+    configSearch: "",
+    configLoaded: false,
+    graphKey: "",
+    viewKey: "",
+  };
+
+  const dom = {
+    view: document.getElementById("view"),
+    beanList: document.getElementById("bean-list"),
+    beanCount: document.getElementById("bean-count"),
+    search: document.getElementById("bean-search"),
+    statusFilters: document.getElementById("status-filters"),
+    roleFilters: document.getElementById("role-filters"),
+    autoRefresh: document.getElementById("auto-refresh"),
+    refreshBtn: document.getElementById("refresh-btn"),
+    themeToggle: document.getElementById("theme-toggle"),
+    toast: document.getElementById("toast"),
+    connectionDot: document.getElementById("connection-dot"),
+    connectionLabel: document.getElementById("connection-label"),
+    connectionBanner: document.getElementById("connection-banner"),
+    topUptime: document.getElementById("top-uptime"),
+    topBeans: document.getElementById("top-beans"),
+    topCreated: document.getElementById("top-created"),
+    topFailed: document.getElementById("top-failed"),
+    eventsCount: document.getElementById("events-count"),
+    aspectsCount: document.getElementById("aspects-count"),
+    tabs: document.querySelectorAll(".tab"),
+  };
+
+  const ICONS = {
+    overview: '<svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+    bean: '<svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M12 3 4 7v10l8 4 8-4V7l-8-4Z"/><path d="M4 7l8 4 8-4M12 11v10"/></svg>',
+    graph: '<svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.3 11 16.7 6M7.3 13l9.4 5"/></svg>',
+    config: '<svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="17" cy="18" r="2"/></svg>',
+    aspect: '<svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg>',
+    search: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>',
+  };
+
+  const STATUS_LABELS = {
+    created: "created",
+    creating: "creating",
+    defined: "not created",
+    failed: "failed",
+    prototype: "prototype",
+  };
+
+  function h(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (value === undefined || value === null || value === false) continue;
+      if (key === "class") node.className = value;
+      else if (key === "text") node.textContent = String(value);
+      else if (key === "html") node.innerHTML = value; // only static, trusted markup
+      else if (key === "on") for (const [event, handler] of Object.entries(value)) node.addEventListener(event, handler);
+      else if (key === "dataset") for (const [k, v] of Object.entries(value)) node.dataset[k] = v;
+      else node.setAttribute(key, String(value));
+    }
+    appendChildren(node, children);
+    return node;
+  }
+
+  function appendChildren(node, children) {
+    for (const child of children.flat(Infinity)) {
+      if (child === null || child === undefined || child === false) continue;
+      node.append(child.nodeType ? child : document.createTextNode(String(child)));
+    }
+  }
+
+  function svgEl(tag, attrs = {}, ...children) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value !== undefined && value !== null) node.setAttribute(key, String(value));
+    }
+    for (const child of children.flat(Infinity)) {
+      if (child) node.append(child.nodeType ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+
+  function fmtUptime(ms) {
+    if (ms === null || ms === undefined) return "—";
+    let seconds = Math.max(0, Math.floor(ms / 1000));
+    const days = Math.floor(seconds / 86400); seconds %= 86400;
+    const hours = Math.floor(seconds / 3600); seconds %= 3600;
+    const minutes = Math.floor(seconds / 60); seconds %= 60;
+    if (days) return `${days}d ${hours}h`;
+    if (hours) return `${hours}h ${minutes}m`;
+    if (minutes) return `${minutes}m ${seconds}s`;
+    return `${seconds}s`;
+  }
+
+  function fmtDuration(ms) {
+    if (ms === null || ms === undefined) return "";
+    if (ms < 1) return `${(ms * 1000).toFixed(0)}µs`;
+    if (ms < 1000) return `${ms.toFixed(2)}ms`;
+    return `${(ms / 1000).toFixed(2)}s`;
+  }
+
+  function fmtTime(ms) {
+    if (!ms) return "—";
+    const date = new Date(ms);
+    return date.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function relativeTime(ms) {
+    if (!ms) return "";
+    const delta = Date.now() - ms;
+    if (delta < 1500) return "just now";
+    if (delta < 60000) return `${Math.floor(delta / 1000)}s ago`;
+    if (delta < 3600000) return `${Math.floor(delta / 60000)}m ago`;
+    return fmtTime(ms);
+  }
+
+  function statusBadge(status) {
+    return h("span", { class: `badge status-${status || "defined"}`, text: STATUS_LABELS[status] || status || "unknown" });
+  }
+
+  function roleBadge(role) {
+    return h("span", { class: `badge role ${role || "component"}`, text: role || "component" });
+  }
+
+  function beanLink(name) {
+    if (!name) return null;
+    return h("button", { class: "bean-link", type: "button", text: name, on: { click: () => selectBean(name) } });
+  }
+
+  function toast(message, type = "info") {
+    dom.toast.textContent = message;
+    dom.toast.className = `toast show ${type}`;
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => { dom.toast.className = "toast"; }, 4200);
+  }
+
+  async function api(path, options = {}) {
+    const response = await fetch(path, {
+      cache: "no-store",
+      headers: { "Accept": "application/json", "X-Spring-Dashboard": "1", ...(options.headers || {}) },
+      ...options,
+    });
+    let data = null;
+    try { data = await response.json(); } catch (_) { /* ignore */ }
+    if (!response.ok || (data && data.ok === false)) {
+      const message = (data && data.error) || `HTTP ${response.status} ${response.statusText}`;
+      throw new Error(message);
+    }
+    return data;
+  }
+
+  function setConnection(connected, error) {
+    state.connected = connected;
+    state.lastError = error || null;
+    dom.connectionDot.className = `connection-dot ${connected ? "online" : "offline"}`;
+    dom.connectionLabel.textContent = connected ? "connected" : "offline";
+    if (connected) {
+      dom.connectionBanner.replaceChildren();
+    } else {
+      dom.connectionBanner.replaceChildren(
+        h("div", { class: "banner" },
+          h("span", { text: "Dashboard connection lost" }),
+          h("span", { class: "faint", text: error ? error.message : "retrying…" }),
+          h("button", { class: "btn", type: "button", text: "Retry", on: { click: () => refreshAll(false) } }),
+        ),
+      );
+    }
+  }
+
+  async function refreshAll(showErrors = true) {
+    if (state.loading) return;
+    state.loading = true;
+    dom.refreshBtn.disabled = true;
+    dom.refreshBtn.replaceChildren(h("span", { class: "spinner" }));
+    try {
+      const [overview, beansPayload, aspectsPayload] = await Promise.all([
+        api("/api/overview"),
+        api("/api/beans"),
+        api("/api/aspects"),
+      ]);
+      state.overview = overview;
+      state.beans = beansPayload.beans || [];
+      state.aspects = aspectsPayload.aspects || [];
+      await loadEvents();
+      setConnection(true);
+      renderTopbar();
+      renderSidebar();
+      renderTabs();
+      if (state.tab === "config") {
+        if (showErrors) loadConfig();
+      } else {
+        renderCurrentView();
+      }
+    } catch (error) {
+      setConnection(false, error);
+      if (showErrors) toast(error.message, "error");
+    } finally {
+      state.loading = false;
+      dom.refreshBtn.disabled = false;
+      dom.refreshBtn.replaceChildren(
+        h("span", { html: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>' }),
+      );
+    }
+  }
+
+  async function loadEvents() {
+    const path = state.lastEventId
+      ? `/api/events?since=${state.lastEventId}&limit=300`
+      : "/api/events?limit=300";
+    const payload = await api(path);
+    const incoming = payload.events || [];
+    if (state.lastEventId === 0) {
+      state.events = incoming.slice();
+    } else if (incoming.length) {
+      const known = new Set(state.events.map((event) => event.id));
+      for (const event of incoming) if (!known.has(event.id)) state.events.push(event);
+      if (state.events.length > 600) state.events = state.events.slice(-600);
+    }
+    state.lastEventId = Math.max(state.lastEventId, payload.last_id || 0);
+  }
+
+  function renderTopbar() {
+    const overview = state.overview;
+    if (!overview) return;
+    dom.topUptime.textContent = fmtUptime(overview.uptime_ms);
+    dom.topBeans.textContent = overview.bean_count;
+    dom.topCreated.textContent = overview.created;
+    dom.topFailed.textContent = overview.failed;
+    dom.eventsCount.textContent = state.events.length;
+    dom.aspectsCount.textContent = state.aspects.length;
+  }
+
+  function filteredBeans() {
+    const query = state.search.trim().toLowerCase();
+    return state.beans.filter((bean) => {
+      if (state.statusFilter !== "all") {
+        if (state.statusFilter === "defined") {
+          if (bean.status !== "defined") return false;
+        } else if (bean.status !== state.statusFilter && !(state.statusFilter === "prototype" && bean.scope === "prototype")) {
+          return false;
+        }
+      }
+      if (state.roleFilter !== "all" && bean.role !== state.roleFilter) return false;
+      if (!query) return true;
+      return [bean.name, bean.type_name, bean.effective_type_name, bean.role, ...(bean.dependencies || [])]
+        .join(" ").toLowerCase().includes(query);
+    });
+  }
+
+  function renderSidebar() {
+    const scrollTop = dom.beanList.scrollTop;
+    const beans = filteredBeans();
+    dom.beanList.replaceChildren();
+    for (const bean of beans) {
+      const selected = bean.name === state.selected;
+      const meta = h("div", { class: "bean-meta" },
+        roleBadge(bean.role),
+        bean.scope === "prototype" ? h("span", { class: "mini-tag proto", text: "prototype" }) : null,
+        bean.proxied ? h("span", { class: "mini-tag aop", text: "AOP" }) : null,
+        bean.status === "failed" ? h("span", { class: "mini-tag failed", text: "failed" }) : null,
+      );
+      const item = h("button", {
+        class: `bean-item${selected ? " selected" : ""}`,
+        type: "button",
+        title: `${bean.name} — ${bean.type_name}`,
+        on: { click: () => selectBean(bean.name) },
+      },
+        h("span", { class: `status-dot ${bean.status}` }),
+        h("span", {},
+          h("span", { class: "bean-name", text: bean.name }),
+          h("span", { class: "bean-type", text: bean.type_name }),
+          meta,
+        ),
+        h("span", { class: "bean-side", text: bean.scope === "prototype" ? `${bean.prototype_created || 0}×` : (bean.resolutions || 0) + "↺" }),
+      );
+      dom.beanList.append(item);
+    }
+    if (!beans.length) {
+      dom.beanList.append(h("div", { class: "empty", style: "min-height:180px;margin-top:8px" },
+        h("div", {},
+          h("strong", { text: "No matching beans" }),
+          h("p", { text: state.beans.length ? "Try a different search or filter." : "No beans were generated. Run `cargo spring generate`." }),
+        ),
+      ));
+    }
+    dom.beanCount.textContent = `${state.beans.length} bean${state.beans.length === 1 ? "" : "s"}`;
+    dom.beanList.scrollTop = scrollTop;
+  }
+
+  function renderTabs() {
+    for (const tab of dom.tabs) {
+      const active = tab.dataset.tab === state.tab;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+    }
+  }
+
+  function setTab(tab) {
+    state.tab = tab;
+    renderTabs();
+    updateHash();
+    if (tab === "events") loadEvents().catch(() => {});
+    if (tab === "config" && !state.configLoaded) loadConfig();
+    renderCurrentView();
+  }
+
+  function selectBean(name) {
+    state.selected = name;
+    state.tab = "bean";
+    renderTabs();
+    renderSidebar();
+    updateHash();
+    renderCurrentView();
+  }
+
+  function updateHash() {
+    const hash = state.tab === "bean" && state.selected
+      ? `#bean/${encodeURIComponent(state.selected)}`
+      : `#${state.tab}`;
+    if (location.hash !== hash) history.replaceState(null, "", hash);
+  }
+
+  function readHash() {
+    const raw = location.hash.replace(/^#/, "");
+    if (raw.startsWith("bean/")) {
+      const name = decodeURIComponent(raw.slice(5));
+      if (name) state.selected = name;
+      state.tab = "bean";
+      return;
+    }
+    const allowed = ["overview", "bean", "graph", "events", "config", "aspects"];
+    if (allowed.includes(raw)) state.tab = raw;
+  }
+
+  function renderCurrentView() {
+    if (state.tab === "overview") renderOverview();
+    else if (state.tab === "bean") renderBean();
+    else if (state.tab === "graph") renderGraph();
+    else if (state.tab === "events") renderEvents();
+    else if (state.tab === "config") renderConfig();
+    else if (state.tab === "aspects") renderAspects();
+  }
+
+  function emptyState(icon, title, message, action) {
+    return h("div", { class: "empty" },
+      h("div", {},
+        h("span", { html: icon }),
+        h("strong", { text: title }),
+        h("p", { text: message }),
+        action || null,
+      ),
+    );
+  }
+
+  function renderOverview() {
+    if (!state.overview) {
+      dom.view.replaceChildren(h("div", { class: "skel", style: "height:260px" }));
+      return;
+    }
+    const overview = state.overview;
+    const recent = state.events.slice(-8).reverse();
+    const metrics = [
+      ["Beans", overview.bean_count, `${overview.singleton_count} singletons · ${overview.prototype_count} prototypes`, "", "Beans"],
+      ["Created", overview.created, "instantiated successfully", "green", "Created"],
+      ["Not created", overview.pending, "lazy or not yet requested", "amber", "Not created"],
+      ["Failed", overview.failed, "inspect the error in Bean detail", "red", "Failed"],
+      ["Resolutions", overview.resolutions, "dependency lookups served", "cyan", "Resolutions"],
+      ["Aspects", overview.aspect_count, `${state.aspects.length} advice method(s)`, "blue", "Aspects"],
+    ];
+
+    const metricsGrid = h("div", { class: "grid metrics" },
+      ...metrics.map(([label, value, hint, tone, short]) =>
+        h("div", { class: `metric ${tone}` },
+          h("div", { class: "metric-label" }, h("span", { text: label })),
+          h("div", { class: "metric-value", text: String(value) }),
+          h("div", { class: "metric-hint", text: hint }),
+        ),
+      ),
+    );
+
+    const hero = h("div", { class: "hero" },
+      h("div", { class: "eyebrow", text: "Application context" }),
+      h("h1", { text: overview.app || "Spring application" }),
+      h("p", { text: "Live view of generated bean definitions, singleton state, dependency wiring and method advice. All values are served from the running container." }),
+      h("div", { class: "hero-meta" },
+        h("span", { class: "stat-pill" }, h("span", { class: "connection-dot online" }), "context ready"),
+        h("span", { class: "stat-pill", text: `uptime ${fmtUptime(overview.uptime_ms)}` }),
+        h("span", { class: "stat-pill", text: `v${overview.version}` }),
+        h("span", { class: "stat-pill", text: `${overview.config_sources.length} config source(s)` }),
+        h("button", { class: "btn", type: "button", text: "Open dependency graph", on: { click: () => setTab("graph") } }),
+      ),
+    );
+
+    const recentPanel = h("div", { class: "panel" },
+      h("div", { class: "panel-head" },
+        h("div", {},
+          h("div", { class: "panel-title", text: "Recent lifecycle events" }),
+          h("div", { class: "panel-sub", text: "Creation, dependencies, configuration and advice" }),
+        ),
+        h("span", { class: "spacer" }),
+        h("button", { class: "btn", type: "button", text: "View all", on: { click: () => setTab("events") } }),
+      ),
+      recent.length ? h("div", { class: "event-list" }, ...recent.map(renderEventCompact)) : h("div", { class: "faint", text: "No events yet." }),
+    );
+
+    const runtimePanel = h("div", { class: "panel runtime-meta" },
+      h("div", { class: "panel-head" }, h("div", { class: "panel-title", text: "Runtime" })),
+      metaRows([
+        ["Started", new Date(overview.started_at).toLocaleString()],
+        ["Uptime", fmtUptime(overview.uptime_ms)],
+        ["Config", overview.config_sources.length ? overview.config_sources.join(", ") : "defaults only"],
+        ["Dashboard", location.origin],
+      ]),
+      h("div", { class: "notice" },
+        h("span", { html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>' }),
+        h("span", { text: "Annotations are compile-time metadata. No reflection is used at runtime; this container serves generated factories." }),
+      ),
+    );
+
+    dom.view.replaceChildren(
+      hero,
+      h("div", { class: "grid", style: "margin-top:16px" }, metricsGrid),
+      h("div", { class: "grid two-col", style: "margin-top:16px" }, recentPanel, runtimePanel),
+    );
+  }
+
+  function metaRows(rows) {
+    return h("div", { class: "meta-grid" },
+      ...rows.map(([label, value, mono]) =>
+        h("div", { class: "meta-row" },
+          h("span", { class: "meta-label", text: label }),
+          h("span", { class: `meta-value${mono === false ? " plain" : ""}`, text: value }),
+        ),
+      ),
+    );
+  }
+
+  function renderEventCompact(event) {
+    return h("div", { class: "event" },
+      h("span", { class: "event-time", text: relativeTime(event.at), title: new Date(event.at).toLocaleString() }),
+      h("span", { class: `event-kind ${event.kind}`, text: event.kind.replace(/_/g, " ") }),
+      h("span", { class: "event-main" },
+        event.bean ? beanLink(event.bean) : null,
+        event.message,
+        event.duration_ms !== null && event.duration_ms !== undefined
+          ? h("span", { class: "event-duration", text: fmtDuration(event.duration_ms) })
+          : null,
+      ),
+    );
+  }
+
+  function selectedBean() {
+    return state.beans.find((bean) => bean.name === state.selected) || null;
+  }
+
+  function renderBean() {
+    const bean = selectedBean();
+    if (!bean) {
+      dom.view.replaceChildren(emptyState(ICONS.bean, "Select a bean", "Pick a bean from the sidebar or the dependency graph to inspect its definition, state and creation history.", null));
+      return;
+    }
+    const busy = state.actionBusy === bean.name;
+    const canInstantiate = bean.scope === "prototype" || bean.status === "defined";
+    const canRefresh = bean.scope === "singleton" && (bean.status === "created" || bean.status === "failed");
+    const events = state.events.filter((event) => event.bean === bean.name).slice(-12).reverse();
+    const actions = h("div", { class: "bean-actions" },
+      canInstantiate ? h("button", {
+        class: "btn primary", type: "button", disabled: busy,
+        on: { click: () => triggerBeanAction(bean.name, "instantiate") },
+      }, busy ? h("span", { class: "spinner" }) : null, bean.scope === "prototype" ? "Create instance" : "Instantiate") : null,
+      canRefresh ? h("button", {
+        class: "btn", type: "button", disabled: busy,
+        on: { click: () => triggerBeanAction(bean.name, "refresh") },
+      }, busy ? h("span", { class: "spinner" }) : null, "Refresh singleton") : null,
+    );
+
+    const header = h("div", { class: "panel" },
+      h("div", { class: "bean-header" },
+        h("div", { style: "min-width:0" },
+          h("div", { class: "eyebrow", text: "Bean definition" }),
+          h("h2", { text: bean.name }),
+          h("div", { class: "type", text: `${bean.type_name}${bean.proxied ? "  →  " + bean.effective_type_name : ""}` }),
+          h("div", { class: "bean-badges" },
+            roleBadge(bean.role),
+            statusBadge(bean.status),
+            h("span", { class: "badge", text: bean.scope }),
+            bean.proxied ? h("span", { class: "badge aop", text: "AOP proxied" }) : null,
+            bean.primary ? h("span", { class: "badge", text: "primary" }) : null,
+            bean.lazy ? h("span", { class: "badge", text: "lazy" }) : null,
+          ),
+        ),
+        actions,
+      ),
+      h("div", { class: "meta-grid" },
+        h("div", { class: "meta-row" }, h("span", { class: "meta-label", text: "Status" }), h("span", { class: "meta-value", text: STATUS_LABELS[bean.status] || bean.status })),
+        h("div", { class: "meta-row" }, h("span", { class: "meta-label", text: "Source" }), h("span", { class: "meta-value", text: bean.source || "—" })),
+        h("div", { class: "meta-row" }, h("span", { class: "meta-label", text: "Created at" }), h("span", { class: "meta-value", text: bean.created_at ? new Date(bean.created_at).toLocaleString() : "—" })),
+        h("div", { class: "meta-row" }, h("span", { class: "meta-label", text: "Creation time" }), h("span", { class: "meta-value", text: fmtDuration(bean.creation_ms) || "—" })),
+        h("div", { class: "meta-row" }, h("span", { class: "meta-label", text: "Resolutions" }), h("span", { class: "meta-value", text: String(bean.resolutions || 0) })),
+        h("div", { class: "meta-row" }, h("span", { class: "meta-label", text: "Prototype count" }), h("span", { class: "meta-value", text: bean.scope === "prototype" ? `${bean.prototype_created || 0} created / ${bean.prototype_failed || 0} failed` : "—" })),
+        h("div", { class: "meta-row" }, h("span", { class: "meta-label", text: "Effective type" }), h("span", { class: "meta-value", text: bean.effective_type_name })),
+        h("div", { class: "meta-row" }, h("span", { class: "meta-label", text: "Aspect beans" }), h("span", { class: "meta-value", text: bean.aspects?.length ? bean.aspects.join(", ") : "—" })),
+      ),
+      bean.error ? h("div", { class: "error-box", text: bean.error }) : null,
+    );
+
+    const wiring = h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("div", { class: "panel-title", text: "Wiring" }), h("span", { class: "spacer" }), h("span", { class: "panel-sub", text: "click a bean to navigate" })),
+      wiringBlock("Dependencies", bean.dependencies, "No injected dependencies"),
+      wiringBlock("Dependents", bean.dependents, "No beans depend on this one"),
+      wiringBlock("Configuration keys", bean.config_keys, "No configuration properties"),
+      h("div", { class: "meta-label", style: "margin-top:16px", text: "Advice" }),
+      bean.advices && bean.advices.length
+        ? h("div", { class: "event-list" }, ...bean.advices.map((advice) =>
+            h("div", { class: "event" },
+              h("span", { class: "event-time", text: `@${advice.order}` }),
+              h("span", { class: `event-kind ${advice.kind === "around" ? "refresh" : "config"}`, text: advice.kind.replace(/_/g, " ") }),
+              h("span", { class: "event-main" }, h("span", { class: "mono", text: advice.method }), ` · ${advice.pointcut}`),
+            ),
+          ))
+        : h("div", { class: "faint", style: "font-size:11.5px;margin-top:4px", text: "This bean is not an aspect; it has no advice methods of its own." }),
+    );
+
+    const timeline = h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("div", { class: "panel-title", text: "Creation timeline" }), h("span", { class: "spacer" }), h("button", { class: "btn", type: "button", text: "All events", on: { click: () => setTab("events") } })),
+      events.length ? h("div", { class: "event-list" }, ...events.map(renderEventCompact)) : h("div", { class: "faint", text: "No lifecycle events for this bean yet." }),
+    );
+
+    dom.view.replaceChildren(
+      header,
+      h("div", { class: "grid two-col", style: "margin-top:16px" }, wiring, timeline),
+    );
+  }
+
+  function wiringBlock(label, values, empty) {
+    return h("div", { style: "margin-bottom:14px" },
+      h("div", { class: "meta-label", style: "margin-bottom:6px", text: label }),
+      values && values.length
+        ? h("div", { class: "chip-row" }, ...values.map((value) => {
+            const link = state.beans.some((bean) => bean.name === value) ? beanLink(value) : null;
+            return link ? h("span", { class: "badge" }, link) : h("span", { class: "badge", text: value });
+          }))
+        : h("div", { class: "faint", style: "font-size:11.5px", text: empty }),
+    );
+  }
+
+  async function triggerBeanAction(name, action) {
+    state.actionBusy = name;
+    renderCurrentView();
+    try {
+      await api(`/api/beans/${encodeURIComponent(name)}/${action}`, { method: "POST" });
+      toast(action === "refresh" ? `Refreshed ${name}` : `Instantiated ${name}`, "success");
+      await refreshAll(false);
+    } catch (error) {
+      toast(error.message, "error");
+      state.actionBusy = null;
+      renderCurrentView();
+    } finally {
+      state.actionBusy = null;
+      if (state.tab === "bean") renderCurrentView();
+    }
+  }
+
+  function renderGraph() {
+    if (!state.beans.length) {
+      dom.view.replaceChildren(emptyState(ICONS.graph, "No beans to draw", "Generate beans with `cargo spring generate`, then reload the dashboard.", null));
+      return;
+    }
+    const nodes = state.beans.map((bean) => ({
+      id: bean.name,
+      label: bean.name,
+      type: bean.type_name,
+      status: bean.status,
+      role: bean.role,
+      scope: bean.scope,
+    }));
+    const edges = [];
+    for (const bean of state.beans) {
+      for (const dependency of bean.dependencies || []) {
+        if (nodes.some((node) => node.id === dependency)) edges.push({ from: dependency, to: bean.name });
+      }
+    }
+    const width = 980;
+    const depthById = new Map();
+    const incoming = new Map(nodes.map((node) => [node.id, []]));
+    for (const edge of edges) incoming.get(edge.to)?.push(edge.from);
+
+    function depthOf(id, seen = new Set()) {
+      if (depthById.has(id)) return depthById.get(id);
+      if (seen.has(id)) return 0;
+      seen.add(id);
+      const parents = incoming.get(id) || [];
+      const depth = parents.length ? 1 + Math.max(...parents.map((parent) => depthOf(parent, seen))) : 0;
+      depthById.set(id, depth);
+      return depth;
+    }
+    nodes.forEach((node) => depthOf(node.id));
+    const maxDepth = Math.max(0, ...nodes.map((node) => depthById.get(node.id) || 0));
+    const columns = new Map();
+    for (const node of nodes) {
+      const depth = depthById.get(node.id) || 0;
+      if (!columns.has(depth)) columns.set(depth, []);
+      columns.get(depth).push(node);
+    }
+    const maxRows = Math.max(1, ...[...columns.values()].map((column) => column.length));
+    const padX = 52, padY = 50, colGap = 236, rowGap = 86;
+    const height = Math.max(430, padY * 2 + maxRows * rowGap);
+    const svgWidth = Math.max(760, padX * 2 + (maxDepth + 1) * colGap);
+    const positions = new Map();
+    for (const [depth, column] of columns) {
+      column.sort((a, b) => a.label.localeCompare(b.label));
+      const startY = (height - (column.length - 1) * rowGap) / 2;
+      column.forEach((node, index) => {
+        positions.set(node.id, { x: padX + depth * colGap, y: startY + index * rowGap });
+      });
+    }
+
+    const svg = svgEl("svg", { viewBox: `0 0 ${svgWidth} ${height}`, role: "img", "aria-label": "Bean dependency graph" });
+    const defs = svgEl("defs");
+    const marker = svgEl("marker", { id: "arrow", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse" },
+      svgEl("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: "var(--border-strong)" }));
+    defs.append(marker);
+    svg.append(defs);
+
+    for (const edge of edges) {
+      const from = positions.get(edge.from);
+      const to = positions.get(edge.to);
+      if (!from || !to) continue;
+      const x1 = from.x + 172, y1 = from.y + 25;
+      const x2 = to.x, y2 = to.y + 25;
+      const mid = (x1 + x2) / 2;
+      const path = svgEl("path", { class: "graph-edge", d: `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`, "marker-end": "url(#arrow)" });
+      path.append(svgEl("title", {}, `${edge.from} → ${edge.to}`));
+      svg.append(path);
+    }
+
+    for (const node of nodes) {
+      const position = positions.get(node.id);
+      if (!position) continue;
+      const group = svgEl("g", { class: `graph-node ${node.status}`, transform: `translate(${position.x}, ${position.y})`, tabindex: "0", role: "button", "aria-label": `${node.label}, ${node.status}` });
+      group.append(svgEl("rect", { width: "172", height: "50", rx: "10" }));
+      group.append(svgEl("text", { x: "13", y: "21" }, truncate(node.label, 22)));
+      group.append(svgEl("text", { x: "13", y: "37", class: "node-type" }, truncate(`${node.role} · ${node.type}`, 27)));
+      group.append(svgEl("title", {}, `${node.label}\n${node.type}\nstatus: ${node.status}\nscope: ${node.scope}`));
+      group.addEventListener("click", () => selectBean(node.id));
+      group.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectBean(node.id); } });
+      svg.append(group);
+    }
+
+    const legend = h("div", { class: "legend" },
+      h("span", {}, h("i", { class: "created" }), "created"),
+      h("span", {}, h("i", { class: "creating" }), "creating"),
+      h("span", {}, h("i", { class: "defined" }), "not created"),
+      h("span", {}, h("i", { class: "prototype" }), "prototype"),
+      h("span", {}, h("i", { class: "failed" }), "failed"),
+    );
+
+    const previousGraph = dom.view.querySelector(".graph-wrap");
+    const scrollLeft = previousGraph ? previousGraph.scrollLeft : 0;
+    const scrollTop = previousGraph ? previousGraph.scrollTop : 0;
+    dom.view.replaceChildren(
+      h("div", { class: "panel" },
+        h("div", { class: "panel-head" },
+          h("div", {}, h("div", { class: "panel-title", text: "Dependency graph" }), h("div", { class: "panel-sub", text: "Arrows point from a dependency to the bean that consumes it. Aspect beans are wired like dependencies." })),
+          h("span", { class: "spacer" }),
+          h("span", { class: "badge", text: `${nodes.length} nodes · ${edges.length} edges` }),
+        ),
+        h("div", { class: "graph-wrap" }, svg),
+        legend,
+      ),
+    );
+    const graph = dom.view.querySelector(".graph-wrap");
+    if (graph) { graph.scrollLeft = scrollLeft; graph.scrollTop = scrollTop; }
+  }
+
+  function truncate(value, length) {
+    const text = String(value || "");
+    return text.length > length ? text.slice(0, length - 1) + "…" : text;
+  }
+
+  function renderEvents() {
+    const filters = [
+      ["all", "All"],
+      ["lifecycle", "Lifecycle"],
+      ["created", "Created"],
+      ["failed", "Failures"],
+      ["refresh", "Refresh"],
+      ["config", "Configuration"],
+    ];
+    const filterBar = h("div", { class: "event-filters" },
+      ...filters.map(([key, label]) =>
+        h("button", {
+          class: `chip${state.eventFilter === key ? " active" : ""}`,
+          type: "button",
+          text: label,
+          on: { click: () => { state.eventFilter = key; renderEvents(); } },
+        }),
+      ),
+    );
+    const filtered = state.events.filter((event) => {
+      if (state.eventFilter === "all") return true;
+      if (state.eventFilter === "lifecycle") return ["creating", "created", "failed", "refresh", "startup", "started", "closed", "definition"].includes(event.kind) && !["config", "dashboard"].includes(event.kind);
+      return event.kind === state.eventFilter;
+    }).slice().reverse();
+
+    const rows = filtered.map((event) =>
+      h("div", { class: "event-row-full" },
+        h("span", { class: "event-time", text: fmtTime(event.at), title: new Date(event.at).toLocaleString() }),
+        h("span", { class: `event-kind ${event.kind}`, text: event.kind.replace(/_/g, " ") }),
+        h("span", { class: "event-main" },
+          event.bean ? beanLink(event.bean) : null,
+          event.message,
+          event.duration_ms !== null && event.duration_ms !== undefined ? h("span", { class: "event-duration", text: fmtDuration(event.duration_ms) }) : null,
+          h("span", { class: "thread", text: `@${event.thread}` }),
+        ),
+      ),
+    );
+
+    dom.view.replaceChildren(
+      h("div", { class: "panel" },
+        h("div", { class: "panel-head" },
+          h("div", {}, h("div", { class: "panel-title", text: "Lifecycle event stream" }), h("div", { class: "panel-sub", text: `In-memory ring buffer · ${state.events.length} events loaded · newest first` })),
+          h("span", { class: "spacer" }),
+          h("span", { class: "badge", text: state.connected ? "live" : "paused" }),
+        ),
+        filterBar,
+        rows.length ? h("div", {}, ...rows) : h("div", { class: "faint", text: "No events match this filter." }),
+      ),
+    );
+  }
+
+  function renderConfig() {
+    if (!state.configLoaded) {
+      loadConfig();
+      dom.view.replaceChildren(h("div", { class: "skel", style: "height:280px" }));
+      return;
+    }
+    const config = state.config || { values: {}, sources: [] };
+    const search = state.configSearch.trim().toLowerCase();
+    const searchInput = h("input", {
+      class: "search config-search",
+      type: "search",
+      placeholder: "Filter configuration paths",
+      value: state.configSearch,
+      on: {
+        input: (event) => { state.configSearch = event.target.value; renderConfig(); },
+      },
+    });
+    const body = search ? renderConfigFlat(config.values, search) : renderTree(config.values);
+    dom.view.replaceChildren(
+      h("div", { class: "panel" },
+        h("div", { class: "panel-head" },
+          h("div", {}, h("div", { class: "panel-title", text: "Configuration" }), h("div", { class: "panel-sub", text: "Layered TOML + environment overrides. Sensitive values are redacted by the server." })),
+          h("span", { class: "spacer" }),
+          h("span", { class: "badge", text: `${config.sources.length} source(s)` }),
+        ),
+        h("div", { style: "display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px" },
+          searchInput,
+          h("span", { class: "faint", style: "font-size:11px", text: config.sources.length ? config.sources.join(" → ") : "no config files" }),
+        ),
+        body,
+      ),
+    );
+    const input = dom.view.querySelector(".config-search");
+    if (input && search) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
+
+  function renderTree(value) {
+    const root = h("div", { class: "tree" });
+    if (!value || typeof value !== "object") {
+      root.append(h("div", { class: "leaf", text: String(value) }));
+      return root;
+    }
+    for (const [key, child] of Object.entries(value)) root.append(treeEntry(key, child, true));
+    return root;
+  }
+
+  function treeEntry(key, value, open) {
+    if (value && typeof value === "object") {
+      const isArray = Array.isArray(value);
+      const details = h("details", open ? { open: "" } : {});
+      details.append(h("summary", {}, h("span", { class: "key", text: isArray ? `${key} [${value.length}]` : `${key} {}` })));
+      for (const [childKey, childValue] of Object.entries(value)) details.append(treeEntry(childKey, childValue, false));
+      return details;
+    }
+    return h("div", { class: "leaf" },
+      h("span", { class: "key", text: key }),
+      h("span", { class: "faint", text: " = " }),
+      valueSpan(value),
+    );
+  }
+
+  function valueSpan(value) {
+    let type = typeof value;
+    if (value === null) type = "null";
+    const text = typeof value === "string" ? JSON.stringify(value) : String(value);
+    if (text === '"********"') type = "secret";
+    return h("span", { class: `value ${type}`, text });
+  }
+
+  function renderConfigFlat(value, search) {
+    const leaves = [];
+    function walk(node, path) {
+      if (node && typeof node === "object") {
+        for (const [key, child] of Object.entries(node)) walk(child, path ? `${path}.${key}` : key);
+      } else if (path.toLowerCase().includes(search)) {
+        leaves.push([path, node]);
+      }
+    }
+    walk(value, "");
+    if (!leaves.length) return h("div", { class: "faint", text: "No configuration paths match the filter." });
+    return h("div", { class: "tree" }, ...leaves.map(([path, leaf]) =>
+      h("div", { class: "leaf" }, h("span", { class: "path", text: path }), h("span", { class: "faint", text: " = " }), valueSpan(leaf))),
+    );
+  }
+
+  async function loadConfig() {
+    try {
+      state.config = await api("/api/config");
+      state.configLoaded = true;
+      if (state.tab === "config") renderConfig();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  function renderAspects() {
+    if (!state.aspects.length) {
+      dom.view.replaceChildren(emptyState(ICONS.aspect, "No aspects discovered", "Annotate a struct with #[aspect] and add #[before], #[after], #[after_returning], #[after_throwing] or #[around] methods. The CLI generates typed proxies around trait methods.", null));
+      return;
+    }
+    const cards = state.aspects.map((aspect) => {
+      const kindClass = aspect.kind === "around" ? "refresh" : aspect.kind === "before" ? "config" : "created";
+      return h("div", { class: "aspect-card" },
+        h("div", { class: "aspect-top" },
+          h("span", { class: `event-kind ${kindClass}`, text: aspect.kind.replace(/_/g, " ") }),
+          h("span", { class: "aspect-method", text: aspect.method }),
+          h("span", { class: "spacer" }),
+          h("span", { class: `badge ${aspect.active ? "status-created" : ""}`, text: aspect.active ? "active" : "not created" }),
+        ),
+        h("div", { class: "pointcut", text: aspect.pointcut }),
+        h("div", { class: "aspect-foot" },
+          h("span", {}, "aspect ", beanLink(aspect.bean)),
+          h("span", { class: "mono", text: `order ${aspect.order} · ${aspect.type_name}` }),
+        ),
+      );
+    });
+    dom.view.replaceChildren(
+      h("div", { class: "panel" },
+        h("div", { class: "panel-head" },
+          h("div", {}, h("div", { class: "panel-title", text: "Aspect advice" }), h("div", { class: "panel-sub", text: "Advice is ordered ascending and applied around generated trait proxies." })),
+          h("span", { class: "spacer" }),
+          h("span", { class: "badge", text: `${state.aspects.length} advice method(s)` }),
+        ),
+        h("div", { class: "aspect-grid" }, ...cards),
+        h("div", { class: "notice" },
+          h("span", { html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg>' }),
+          h("span", { text: "Rust AOP is trait-based: advised methods must return spring::SpringResult<T>. Beans without a local trait are not proxied. This is a deliberate compile-time boundary, not a runtime limitation." }),
+        ),
+      ),
+    );
+  }
+
+  function bindEvents() {
+    dom.search.addEventListener("input", (event) => {
+      state.search = event.target.value;
+      renderSidebar();
+    });
+    dom.statusFilters.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-filter]");
+      if (!button) return;
+      state.statusFilter = button.dataset.filter;
+      for (const chip of dom.statusFilters.querySelectorAll(".chip")) chip.classList.toggle("active", chip === button);
+      renderSidebar();
+    });
+    dom.roleFilters.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-role]");
+      if (!button) return;
+      state.roleFilter = button.dataset.role;
+      for (const chip of dom.roleFilters.querySelectorAll(".chip")) chip.classList.toggle("active", chip === button);
+      renderSidebar();
+    });
+    for (const tab of dom.tabs) tab.addEventListener("click", () => setTab(tab.dataset.tab));
+    dom.refreshBtn.addEventListener("click", () => refreshAll(true));
+    dom.autoRefresh.addEventListener("change", (event) => {
+      state.autoRefresh = event.target.checked;
+      localStorage.setItem("spring.autoRefresh", state.autoRefresh ? "1" : "0");
+      toast(state.autoRefresh ? "Auto-refresh enabled" : "Auto-refresh paused", "info");
+    });
+    dom.themeToggle.addEventListener("click", () => {
+      const current = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+      const next = current === "light" ? "dark" : "light";
+      document.documentElement.dataset.theme = next;
+      localStorage.setItem("spring.theme", next);
+    });
+    window.addEventListener("hashchange", () => {
+      const previous = state.tab + ":" + (state.selected || "");
+      readHash();
+      renderTabs();
+      if (previous !== state.tab + ":" + (state.selected || "")) renderCurrentView();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.autoRefresh) refreshAll(false);
+    });
+  }
+
+  function restorePreferences() {
+    const theme = localStorage.getItem("spring.theme");
+    if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+    const auto = localStorage.getItem("spring.autoRefresh");
+    if (auto === "0") {
+      state.autoRefresh = false;
+      dom.autoRefresh.checked = false;
+    }
+  }
+
+  function init() {
+    restorePreferences();
+    readHash();
+    bindEvents();
+    renderTabs();
+    renderSidebar();
+    renderCurrentView();
+    refreshAll(false);
+    setInterval(() => {
+      if (state.autoRefresh && !document.hidden) refreshAll(false);
+    }, 2000);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

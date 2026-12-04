@@ -1,0 +1,1225 @@
+use std::collections::{HashMap, HashSet};
+
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use syn::{Expr, GenericArgument, Lit, PathArguments, ReturnType, Type, TypeParamBound};
+
+use crate::ast::{AdviceKind, Bean, Construction, Model, StructKind, ValueSpec};
+use crate::diagnostic::{Diagnostic, SourceRef};
+use crate::pointcut;
+
+#[derive(Clone, Debug)]
+pub struct AdvicePlan {
+    pub index: usize,
+    pub aspect_bean: String,
+    pub aspect_struct: String,
+    pub aspect_path: syn::Path,
+    pub method: String,
+    pub kind: AdviceKind,
+    pub pointcut: String,
+    pub order: i32,
+    pub params: Vec<Type>,
+    pub output: ReturnType,
+    pub source: SourceRef,
+}
+
+pub struct ResolvedModel {
+    pub model: Model,
+    pub advices: Vec<AdvicePlan>,
+}
+
+pub fn resolve(mut model: Model) -> ResolvedModel {
+    rewrite_known_types(&mut model);
+    let advices = plan_aop(&mut model);
+    validate_advices(&advices, &mut model.diagnostics);
+    resolve_dependencies(&mut model);
+    detect_cycles(&mut model);
+    validate_accessor_names(&mut model);
+    ResolvedModel { model, advices }
+}
+
+fn rewrite_known_types(model: &mut Model) {
+    let rewriter = TypeRewriter {
+        paths: model.type_paths.clone(),
+    };
+    for bean in &mut model.beans {
+        for field in &mut bean.fields {
+            rewriter.rewrite_type(&mut field.ty);
+        }
+        if let Some(constructor) = &mut bean.constructor {
+            for param in &mut constructor.params {
+                rewriter.rewrite_type(&mut param.ty);
+            }
+        }
+    }
+    for trait_model in model.traits.values_mut() {
+        for method in &mut trait_model.methods {
+            for input in &mut method.sig.inputs {
+                if let syn::FnArg::Typed(pat_type) = input {
+                    rewriter.rewrite_type(&mut pat_type.ty);
+                }
+            }
+            if let ReturnType::Type(_, ty) = &mut method.sig.output {
+                rewriter.rewrite_type(ty);
+            }
+            if let Some(inner) = &mut method.spring_result_inner {
+                rewriter.rewrite_type(inner);
+            }
+        }
+    }
+}
+
+struct TypeRewriter {
+    paths: std::collections::BTreeMap<String, String>,
+}
+
+/// Framework names are resolved to absolute paths so generated signatures do
+/// not depend on imports in the user's module.
+fn framework_path(name: &str) -> Option<&'static str> {
+    match name {
+        "Arc" => Some("std::sync::Arc"),
+        "SpringResult" => Some("::spring::SpringResult"),
+        "SpringError" => Some("::spring::SpringError"),
+        "Container" => Some("::spring::Container"),
+        "BeanDefinition" => Some("::spring::BeanDefinition"),
+        "BeanRole" => Some("::spring::BeanRole"),
+        "Scope" => Some("::spring::Scope"),
+        "AdviceInfo" => Some("::spring::AdviceInfo"),
+        "Config" => Some("::spring::Config"),
+        "JoinPoint" => Some("::spring::aop::JoinPoint"),
+        "ProceedingJoinPoint" => Some("::spring::aop::ProceedingJoinPoint"),
+        "Advice" => Some("::spring::aop::Advice"),
+        "AdviceChain" => Some("::spring::aop::AdviceChain"),
+        "AdviceKind" => Some("::spring::aop::AdviceKind"),
+        "BoxedValue" => Some("::spring::aop::BoxedValue"),
+        "ProceedFn" => Some("::spring::aop::ProceedFn"),
+        _ => None,
+    }
+}
+
+impl TypeRewriter {
+    fn rewrite_type(&self, ty: &mut Type) {
+        match ty {
+            Type::Path(path) => {
+                if let Some(qself) = &mut path.qself {
+                    self.rewrite_type(&mut qself.ty);
+                }
+                self.rewrite_path(&mut path.path);
+            }
+            Type::Reference(reference) => self.rewrite_type(&mut reference.elem),
+            Type::Slice(slice) => self.rewrite_type(&mut slice.elem),
+            Type::Array(array) => self.rewrite_type(&mut array.elem),
+            Type::Tuple(tuple) => {
+                for element in &mut tuple.elems {
+                    self.rewrite_type(element);
+                }
+            }
+            Type::Paren(paren) => self.rewrite_type(&mut paren.elem),
+            Type::Group(group) => self.rewrite_type(&mut group.elem),
+            Type::Ptr(pointer) => self.rewrite_type(&mut pointer.elem),
+            Type::TraitObject(object) => {
+                for bound in &mut object.bounds {
+                    self.rewrite_bound(bound);
+                }
+            }
+            Type::ImplTrait(impl_trait) => {
+                for bound in &mut impl_trait.bounds {
+                    self.rewrite_bound(bound);
+                }
+            }
+            Type::BareFn(function) => {
+                for input in &mut function.inputs {
+                    self.rewrite_type(&mut input.ty);
+                }
+                if let ReturnType::Type(_, output) = &mut function.output {
+                    self.rewrite_type(output);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn rewrite_bound(&self, bound: &mut TypeParamBound) {
+        if let TypeParamBound::Trait(trait_bound) = bound {
+            self.rewrite_path(&mut trait_bound.path);
+        }
+    }
+
+    fn rewrite_path(&self, path: &mut syn::Path) {
+        for segment in &mut path.segments {
+            self.rewrite_arguments(&mut segment.arguments);
+        }
+        if path.leading_colon.is_none() && path.segments.len() == 1 {
+            let name = path.segments[0].ident.to_string();
+            let replacement_path = framework_path(&name)
+                .map(ToString::to_string)
+                .or_else(|| self.paths.get(&name).cloned());
+            if let Some(full_path) = replacement_path {
+                if let Ok(mut replacement) = syn::parse_str::<syn::Path>(&full_path) {
+                    let arguments = path.segments[0].arguments.clone();
+                    if let Some(last) = replacement.segments.last_mut() {
+                        last.arguments = arguments;
+                    }
+                    *path = replacement;
+                }
+            }
+        }
+    }
+
+    fn rewrite_arguments(&self, arguments: &mut PathArguments) {
+        match arguments {
+            PathArguments::AngleBracketed(arguments) => {
+                for argument in &mut arguments.args {
+                    match argument {
+                        GenericArgument::Type(ty) => self.rewrite_type(ty),
+                        GenericArgument::AssocType(assoc) => self.rewrite_type(&mut assoc.ty),
+                        GenericArgument::Constraint(constraint) => {
+                            for bound in &mut constraint.bounds {
+                                self.rewrite_bound(bound);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            PathArguments::Parenthesized(arguments) => {
+                for input in &mut arguments.inputs {
+                    self.rewrite_type(input);
+                }
+                if let ReturnType::Type(_, output) = &mut arguments.output {
+                    self.rewrite_type(output);
+                }
+            }
+            PathArguments::None => {}
+        }
+    }
+}
+
+fn plan_aop(model: &mut Model) -> Vec<AdvicePlan> {
+    let mut advices = Vec::new();
+    for bean in &model.beans {
+        if bean.role != crate::ast::Role::Aspect {
+            continue;
+        }
+        for advice in &bean.advice_methods {
+            advices.push(AdvicePlan {
+                index: advices.len(),
+                aspect_bean: bean.name.clone(),
+                aspect_struct: bean.struct_name.clone(),
+                aspect_path: bean.type_path.clone(),
+                method: advice.method.clone(),
+                kind: advice.kind,
+                pointcut: advice.pointcut.clone(),
+                order: advice.order,
+                params: advice.params.clone(),
+                output: advice.output.clone(),
+                source: advice.source.clone(),
+            });
+        }
+    }
+
+    let traits = &model.traits;
+    let beans = &mut model.beans;
+    let mut matched = vec![false; advices.len()];
+
+    for advice in &advices {
+        for bean in beans.iter_mut() {
+            if bean.role == crate::ast::Role::Aspect {
+                continue;
+            }
+            let bean_name = bean.name.clone();
+            let struct_name = bean.struct_name.clone();
+            let trait_uses = bean.traits.clone();
+
+            for trait_use in &trait_uses {
+                let Some(trait_model) = traits.get(&trait_use.name) else {
+                    continue;
+                };
+                for method in &trait_model.methods {
+                    let method_name = method.sig.ident.to_string();
+                    if !pointcut::matches(
+                        &advice.pointcut,
+                        &bean_name,
+                        &struct_name,
+                        Some(&trait_use.name),
+                        &method_name,
+                    ) {
+                        continue;
+                    }
+                    matched[advice.index] = true;
+                    if !trait_use.proxy_supported {
+                        model.diagnostics.push(
+                            Diagnostic::error(
+                                "E0200",
+                                format!(
+                                    "advice `{}::{}` matches `{}.{}`, but trait `{}` cannot be proxied ({})",
+                                    advice.aspect_struct,
+                                    advice.method,
+                                    trait_use.name,
+                                    method_name,
+                                    trait_use.name,
+                                    traits
+                                        .get(&trait_use.name)
+                                        .and_then(|model| model.unsupported.clone())
+                                        .unwrap_or_else(|| "external or generic trait".to_string())
+                                ),
+                            )
+                            .at(&method.source),
+                        );
+                        continue;
+                    }
+                    if !method.is_spring_result {
+                        model.diagnostics.push(
+                            Diagnostic::error(
+                                "E0201",
+                                format!(
+                                    "advised method `{}.{}` must return `spring::SpringResult<T>` so advice errors can propagate",
+                                    trait_use.name, method_name
+                                ),
+                            )
+                            .at(&method.source),
+                        );
+                        continue;
+                    }
+                    if method.spring_result_inner.is_none() {
+                        model.diagnostics.push(
+                            Diagnostic::error(
+                                "E0202",
+                                format!(
+                                    "advised method `{}.{}` must name a concrete `SpringResult<T>` type",
+                                    trait_use.name, method_name
+                                ),
+                            )
+                            .at(&method.source),
+                        );
+                        continue;
+                    }
+
+                    bean.advised_methods
+                        .entry(trait_use.name.clone())
+                        .or_default()
+                        .insert(method_name);
+                    if !bean.proxy_advices.contains(&advice.index) {
+                        bean.proxy_advices.push(advice.index);
+                    }
+                }
+            }
+        }
+
+        if !matched[advice.index] {
+            model.diagnostics.push(
+                Diagnostic::warning(
+                    "W0200",
+                    format!(
+                        "pointcut `{}` did not match any local trait method; AOP requires trait-based beans",
+                        advice.pointcut
+                    ),
+                )
+                .at(&advice.source),
+            );
+        }
+    }
+
+    for bean in beans.iter_mut() {
+        bean.proxy_advices.sort_unstable();
+        bean.proxy_advices.dedup();
+        bean.proxied = !bean.proxy_advices.is_empty();
+        bean.effective_type_name = if bean.proxied {
+            format!("{}Proxy", bean.struct_name)
+        } else {
+            bean.struct_name.clone()
+        };
+        for advice_index in &bean.proxy_advices {
+            let aspect_bean = advices[*advice_index].aspect_bean.clone();
+            push_unique(&mut bean.dependencies, aspect_bean);
+        }
+    }
+
+    advices
+}
+
+fn validate_advices(advices: &[AdvicePlan], diagnostics: &mut Vec<Diagnostic>) {
+    for advice in advices {
+        let expected_params = match advice.kind {
+            AdviceKind::Before
+            | AdviceKind::AfterReturning
+            | AdviceKind::After
+            | AdviceKind::Around => 1,
+            AdviceKind::AfterThrowing => 2,
+        };
+        if advice.params.len() != expected_params {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0203",
+                    format!(
+                        "advice `{}::{}` expects {expected_params} parameter(s), found {}",
+                        advice.aspect_struct,
+                        advice.method,
+                        advice.params.len()
+                    ),
+                )
+                .at(&advice.source),
+            );
+            continue;
+        }
+
+        let first_expected = match advice.kind {
+            AdviceKind::Around => "ProceedingJoinPoint",
+            _ => "JoinPoint",
+        };
+        if reference_last_ident(&advice.params[0]).as_deref() != Some(first_expected) {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0204",
+                    format!(
+                        "first parameter of advice `{}::{}` must be `&spring::aop::{first_expected}`",
+                        advice.aspect_struct, advice.method
+                    ),
+                )
+                .at(&advice.source),
+            );
+        }
+        if advice.kind == AdviceKind::AfterThrowing
+            && reference_last_ident(&advice.params[1]).as_deref() != Some("SpringError")
+        {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0205",
+                    format!(
+                        "second parameter of #[after_throwing] advice `{}::{}` must be `&spring::SpringError`",
+                        advice.aspect_struct, advice.method
+                    ),
+                )
+                .at(&advice.source),
+            );
+        }
+
+        if advice.kind != AdviceKind::Around && !return_is_unit(&advice.output) {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0206",
+                    format!(
+                        "advice `{}::{}` must return `()`, not a value",
+                        advice.aspect_struct, advice.method
+                    ),
+                )
+                .at(&advice.source),
+            );
+        }
+        if advice.kind == AdviceKind::Around {
+            let is_result = match &advice.output {
+                ReturnType::Type(_, ty) => type_last_ident(ty)
+                    .map(|name| name == "SpringResult" || name == "Result")
+                    .unwrap_or(false),
+                ReturnType::Default => false,
+            };
+            if !is_result {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0207",
+                        format!(
+                            "#[around] advice `{}::{}` must return `spring::SpringResult<Box<dyn Any + Send + Sync>>`",
+                            advice.aspect_struct, advice.method
+                        ),
+                    )
+                    .at(&advice.source),
+                );
+            }
+        }
+    }
+}
+
+fn resolve_dependencies(model: &mut Model) {
+    let by_name: HashMap<String, usize> = model
+        .beans
+        .iter()
+        .enumerate()
+        .map(|(index, bean)| (bean.name.clone(), index))
+        .collect();
+    let by_struct: HashMap<String, usize> = model
+        .beans
+        .iter()
+        .enumerate()
+        .map(|(index, bean)| (bean.struct_name.clone(), index))
+        .collect();
+    let mut trait_impls: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, bean) in model.beans.iter().enumerate() {
+        for trait_use in &bean.traits {
+            trait_impls
+                .entry(trait_use.name.clone())
+                .or_default()
+                .push(index);
+        }
+    }
+
+    let resolver = DependencyResolver {
+        model: &*model,
+        by_name: &by_name,
+        by_struct: &by_struct,
+        trait_impls: &trait_impls,
+    };
+
+    let mut resolutions = Vec::with_capacity(model.beans.len());
+    let mut diagnostics = Vec::new();
+    for (index, bean) in model.beans.iter().enumerate() {
+        resolutions.push(resolver.resolve_bean(bean, index, &mut diagnostics));
+    }
+    model.diagnostics.append(&mut diagnostics);
+
+    for (bean, resolution) in model.beans.iter_mut().zip(resolutions) {
+        bean.construction = Some(resolution.construction);
+        for dependency in resolution.dependencies {
+            push_unique(&mut bean.dependencies, dependency);
+        }
+        for key in resolution.config_keys {
+            push_unique(&mut bean.config_keys, key);
+        }
+    }
+}
+
+struct Resolution {
+    construction: Construction,
+    dependencies: Vec<String>,
+    config_keys: Vec<String>,
+}
+
+struct DependencyResolver<'a> {
+    model: &'a Model,
+    by_name: &'a HashMap<String, usize>,
+    by_struct: &'a HashMap<String, usize>,
+    trait_impls: &'a HashMap<String, Vec<usize>>,
+}
+
+impl<'a> DependencyResolver<'a> {
+    fn resolve_bean(
+        &self,
+        bean: &Bean,
+        bean_index: usize,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Resolution {
+        let mut dependencies = bean.dependencies.clone();
+        let mut config_keys = Vec::new();
+
+        let construction = if let Some(prefix) = &bean.config_properties {
+            if bean.constructor.is_some() {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0210",
+                        format!(
+                            "bean `{}` uses #[config_properties] and cannot also have an #[autowired] constructor",
+                            bean.name
+                        ),
+                    )
+                    .at(&bean.source),
+                );
+            }
+            if bean
+                .fields
+                .iter()
+                .any(|field| field.inject.is_some() || field.value.is_some())
+            {
+                diagnostics.push(
+                    Diagnostic::warning(
+                        "W0210",
+                        format!(
+                            "field injection on `{}` is ignored because #[config_properties] binds the whole struct",
+                            bean.struct_name
+                        ),
+                    )
+                    .at(&bean.source),
+                );
+            }
+            if !prefix.is_empty() {
+                config_keys.push(prefix.clone());
+            }
+            Construction::ConfigProperties {
+                prefix: prefix.clone(),
+            }
+        } else if let Some(constructor) = &bean.constructor {
+            if bean
+                .fields
+                .iter()
+                .any(|field| field.inject.is_some() || field.value.is_some())
+            {
+                diagnostics.push(
+                    Diagnostic::warning(
+                        "W0211",
+                        format!(
+                            "field injection annotations on `{}` are ignored because it has an #[autowired] constructor",
+                            bean.struct_name
+                        ),
+                    )
+                    .at(&bean.source),
+                );
+            }
+
+            let mut args = Vec::new();
+            for (param_index, param) in constructor.params.iter().enumerate() {
+                let Some(dependency_type) = DependencyType::parse(&param.ty) else {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0211",
+                            format!(
+                                "parameter {} of `{}::{}` must be `Arc<T>` or `Option<Arc<T>>`",
+                                param_index + 1,
+                                bean.struct_name,
+                                constructor.method
+                            ),
+                        )
+                        .at(&param.source),
+                    );
+                    args.push(quote!(unreachable!("invalid constructor parameter")));
+                    continue;
+                };
+                let resolved = self.resolve_dependency(
+                    bean,
+                    bean_index,
+                    &dependency_type,
+                    None,
+                    &param.source,
+                    diagnostics,
+                );
+                if let Some(target) = resolved.target {
+                    push_unique(&mut dependencies, target);
+                }
+                args.push(resolved.expression);
+            }
+            Construction::Constructor {
+                method: constructor.method.clone(),
+                args,
+            }
+        } else {
+            match bean.kind {
+                StructKind::Named => {
+                    let mut fields = Vec::new();
+                    for field in &bean.fields {
+                        let expression = if let Some(value) = &field.value {
+                            let expression = self.resolve_value(value, &field.ty);
+                            push_unique(&mut config_keys, value.key.clone());
+                            expression
+                        } else if let Some(inject) = &field.inject {
+                            match DependencyType::parse(&field.ty) {
+                                Some(dependency_type) => {
+                                    let resolved = self.resolve_dependency(
+                                        bean,
+                                        bean_index,
+                                        &dependency_type,
+                                        inject.bean.as_deref(),
+                                        &field.source,
+                                        diagnostics,
+                                    );
+                                    if let Some(target) = resolved.target {
+                                        push_unique(&mut dependencies, target);
+                                    }
+                                    resolved.expression
+                                }
+                                None => {
+                                    diagnostics.push(
+                                        Diagnostic::error(
+                                            "E0212",
+                                            format!(
+                                                "injected field `{}` of bean `{}` must be `Arc<T>` or `Option<Arc<T>>`",
+                                                field.ident, bean.name
+                                            ),
+                                        )
+                                        .at(&field.source),
+                                    );
+                                    quote!(unreachable!("invalid injected field"))
+                                }
+                            }
+                        } else {
+                            diagnostics.push(
+                                Diagnostic::error(
+                                    "E0213",
+                                    format!(
+                                        "field `{}` of bean `{}` must be annotated with #[inject] or #[value], or the bean needs an #[autowired] constructor",
+                                        field.ident, bean.name
+                                    ),
+                                )
+                                .at(&field.source),
+                            );
+                            quote!(unreachable!("unannotated field"))
+                        };
+                        fields.push((field.ident.clone(), expression));
+                    }
+                    Construction::StructLiteral { fields }
+                }
+                StructKind::Unit => Construction::StructLiteral { fields: Vec::new() },
+                StructKind::Tuple => {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0214",
+                            format!(
+                                "tuple struct `{}` needs an #[autowired] constructor; field injection is not possible",
+                                bean.struct_name
+                            ),
+                        )
+                        .at(&bean.source),
+                    );
+                    Construction::StructLiteral { fields: Vec::new() }
+                }
+            }
+        };
+
+        Resolution {
+            construction,
+            dependencies,
+            config_keys,
+        }
+    }
+
+    fn resolve_dependency(
+        &self,
+        owner: &Bean,
+        owner_index: usize,
+        dependency: &DependencyType,
+        qualifier: Option<&str>,
+        source: &SourceRef,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> ResolvedDependency {
+        let target_index = if let Some(qualifier) = qualifier {
+            match self.by_name.get(qualifier).copied() {
+                Some(index) => index,
+                None => {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0220",
+                            format!("bean `{}` injects unknown bean `{qualifier}`", owner.name),
+                        )
+                        .at(source),
+                    );
+                    return ResolvedDependency::error();
+                }
+            }
+        } else if let Some(trait_name) = &dependency.trait_name {
+            let candidates = self
+                .trait_impls
+                .get(trait_name)
+                .cloned()
+                .unwrap_or_default();
+            if candidates.is_empty() {
+                if dependency.optional {
+                    return ResolvedDependency {
+                        expression: quote!(None),
+                        target: None,
+                    };
+                }
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0221",
+                        format!(
+                            "bean `{}` requires a bean implementing trait `{trait_name}`, but none is defined",
+                            owner.name
+                        ),
+                    )
+                    .at(source),
+                );
+                return ResolvedDependency::error();
+            }
+            match self.select_candidate(&candidates, trait_name, diagnostics, source) {
+                Some(index) => index,
+                None => return ResolvedDependency::error(),
+            }
+        } else if let Some(concrete) = &dependency.concrete {
+            match self.by_struct.get(concrete).copied() {
+                Some(index) => index,
+                None => {
+                    if dependency.optional {
+                        return ResolvedDependency {
+                            expression: quote!(None),
+                            target: None,
+                        };
+                    }
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0222",
+                            format!(
+                                "bean `{}` requires bean of type `{concrete}`, but none is defined",
+                                owner.name
+                            ),
+                        )
+                        .at(source),
+                    );
+                    return ResolvedDependency::error();
+                }
+            }
+        } else {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0223",
+                    format!("cannot determine dependency type for bean `{}`", owner.name),
+                )
+                .at(source),
+            );
+            return ResolvedDependency::error();
+        };
+
+        if target_index == owner_index {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0224",
+                    format!("bean `{}` cannot inject itself", owner.name),
+                )
+                .at(source),
+            );
+            return ResolvedDependency::error();
+        }
+
+        let target = &self.model.beans[target_index];
+        if qualifier.is_some() {
+            if let Some(concrete) = &dependency.concrete {
+                if &target.struct_name != concrete {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0229",
+                            format!(
+                                "bean `{}` injects bean `{}` as concrete type `{concrete}`, but it is a `{}`",
+                                owner.name, target.name, target.struct_name
+                            ),
+                        )
+                        .at(source),
+                    );
+                    return ResolvedDependency::error();
+                }
+            }
+        }
+        if let Some(trait_name) = &dependency.trait_name {
+            let Some(trait_use) = target
+                .traits
+                .iter()
+                .find(|trait_use| &trait_use.name == trait_name)
+            else {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0225",
+                        format!(
+                            "bean `{}` injects `{}` as trait `{trait_name}`, but it does not implement that trait",
+                            owner.name, target.name
+                        ),
+                    )
+                    .at(source),
+                );
+                return ResolvedDependency::error();
+            };
+            if target.proxied && !trait_use.proxy_supported {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0226",
+                        format!(
+                            "bean `{}` is proxied for AOP but its trait `{trait_name}` cannot be proxied",
+                            target.name
+                        ),
+                    )
+                    .at(source),
+                );
+                return ResolvedDependency::error();
+            }
+        } else if target.proxied {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0227",
+                    format!(
+                        "bean `{}` is proxied for AOP and must be injected as `Arc<dyn Trait>`, not as concrete type `{}`",
+                        target.name, target.struct_name
+                    ),
+                )
+                .at(source),
+            );
+            return ResolvedDependency::error();
+        }
+
+        let target_name = target.name.clone();
+        let target_type = effective_type_path(target);
+        let arc_type = &dependency.arc_type;
+        let expression = if dependency.optional {
+            quote! {
+                Some({
+                    let __spring_dependency: std::sync::Arc<#target_type> =
+                        ctx.require(#target_name)?;
+                    let __spring_dependency: #arc_type = __spring_dependency;
+                    __spring_dependency
+                })
+            }
+        } else {
+            quote! {
+                {
+                    let __spring_dependency: std::sync::Arc<#target_type> =
+                        ctx.require(#target_name)?;
+                    let __spring_dependency: #arc_type = __spring_dependency;
+                    __spring_dependency
+                }
+            }
+        };
+
+        ResolvedDependency {
+            expression,
+            target: Some(target_name),
+        }
+    }
+
+    fn select_candidate(
+        &self,
+        candidates: &[usize],
+        trait_name: &str,
+        diagnostics: &mut Vec<Diagnostic>,
+        source: &SourceRef,
+    ) -> Option<usize> {
+        if candidates.len() == 1 {
+            return Some(candidates[0]);
+        }
+        let primaries: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|index| self.model.beans[*index].primary)
+            .collect();
+        if primaries.len() == 1 {
+            return Some(primaries[0]);
+        }
+        diagnostics.push(
+            Diagnostic::error(
+                "E0228",
+                format!(
+                    "multiple beans implement trait `{trait_name}` ({}); mark one #[primary] or use #[inject(bean = \"...\")]",
+                    candidates
+                        .iter()
+                        .map(|index| self.model.beans[*index].name.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+            .at(source),
+        );
+        None
+    }
+
+    fn resolve_value(&self, value: &ValueSpec, ty: &Type) -> TokenStream {
+        let key = &value.key;
+        let optional_inner = option_inner(ty);
+        match (&value.default, optional_inner) {
+            (Some(default), Some(inner)) => match default_json(default) {
+                Some(json) => quote! {
+                    Some(ctx.config().get_or_json::<#inner>(#key, #json)?)
+                },
+                None => quote! {
+                    Some(ctx.config().get_or::<#inner>(#key, #default)?)
+                },
+            },
+            (Some(default), None) => match default_json(default) {
+                Some(json) => quote! {
+                    ctx.config().get_or_json::<#ty>(#key, #json)?
+                },
+                None => quote! {
+                    ctx.config().get_or::<#ty>(#key, #default)?
+                },
+            },
+            (None, Some(inner)) => quote! {
+                ctx.config().get_optional::<#inner>(#key)?
+            },
+            (None, None) => quote! {
+                ctx.config().get::<#ty>(#key)?
+            },
+        }
+    }
+}
+
+struct ResolvedDependency {
+    expression: TokenStream,
+    target: Option<String>,
+}
+
+impl ResolvedDependency {
+    fn error() -> Self {
+        Self {
+            expression: quote!(unreachable!("dependency resolution failed")),
+            target: None,
+        }
+    }
+}
+
+struct DependencyType {
+    arc_type: Type,
+    trait_name: Option<String>,
+    concrete: Option<String>,
+    optional: bool,
+}
+
+impl DependencyType {
+    fn parse(ty: &Type) -> Option<Self> {
+        if let Some(inner) = option_inner(ty) {
+            let arc_type = inner.clone();
+            let base = arc_inner(&arc_type)?;
+            let (trait_name, concrete) = classify_inner(base)?;
+            return Some(Self {
+                arc_type,
+                trait_name,
+                concrete,
+                optional: true,
+            });
+        }
+        let base = arc_inner(ty)?;
+        let (trait_name, concrete) = classify_inner(base)?;
+        Some(Self {
+            arc_type: ty.clone(),
+            trait_name,
+            concrete,
+            optional: false,
+        })
+    }
+}
+
+fn classify_inner(ty: &Type) -> Option<(Option<String>, Option<String>)> {
+    match ty {
+        Type::TraitObject(object) => {
+            let mut traits = Vec::new();
+            for bound in &object.bounds {
+                if let TypeParamBound::Trait(trait_bound) = bound {
+                    let name = trait_bound
+                        .path
+                        .segments
+                        .last()
+                        .map(|segment| segment.ident.to_string())?;
+                    if name != "Send" && name != "Sync" && name != "Unpin" {
+                        traits.push(name);
+                    }
+                }
+            }
+            match traits.as_slice() {
+                [trait_name] => Some((Some(trait_name.clone()), None)),
+                _ => None,
+            }
+        }
+        Type::Path(path) if path.qself.is_none() => {
+            let name = path.path.segments.last()?.ident.to_string();
+            Some((None, Some(name)))
+        }
+        _ => None,
+    }
+}
+
+fn option_inner(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    if path.qself.is_some() {
+        return None;
+    }
+    let segment = path.path.segments.last()?;
+    if segment.ident != "Option" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
+    let mut types = arguments.args.iter().filter_map(|argument| match argument {
+        GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    });
+    let inner = types.next()?;
+    if types.next().is_some() {
+        return None;
+    }
+    Some(inner)
+}
+
+fn arc_inner(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    if path.qself.is_some() {
+        return None;
+    }
+    let segment = path.path.segments.last()?;
+    if segment.ident != "Arc" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
+    let mut types = arguments.args.iter().filter_map(|argument| match argument {
+        GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    });
+    let inner = types.next()?;
+    if types.next().is_some() {
+        return None;
+    }
+    Some(inner)
+}
+
+fn default_json(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Lit(literal) => match &literal.lit {
+            Lit::Str(value) => serde_json::to_string(&value.value()).ok(),
+            Lit::Bool(value) => Some(value.value.to_string()),
+            Lit::Int(value) => Some(value.base10_digits().to_string()),
+            Lit::Float(value) => Some(value.base10_digits().to_string()),
+            _ => None,
+        },
+        Expr::Unary(unary) => {
+            if matches!(unary.op, syn::UnOp::Neg(_)) {
+                default_json(&unary.expr).map(|value| format!("-{value}"))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn reference_last_ident(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Reference(reference) => type_last_ident(&reference.elem),
+        _ => None,
+    }
+}
+
+fn type_last_ident(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(path) if path.qself.is_none() => path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string()),
+        _ => None,
+    }
+}
+
+fn return_is_unit(output: &ReturnType) -> bool {
+    match output {
+        ReturnType::Default => true,
+        ReturnType::Type(_, ty) => {
+            matches!(&**ty, Type::Tuple(tuple) if tuple.elems.is_empty())
+        }
+    }
+}
+
+fn effective_type_path(bean: &Bean) -> TokenStream {
+    if bean.proxied {
+        let ident = format_ident!("{}", bean.effective_type_name);
+        quote!(#ident)
+    } else {
+        let path = &bean.type_path;
+        quote!(#path)
+    }
+}
+
+fn push_unique(values: &mut Vec<String>, value: String) {
+    if !values.contains(&value) {
+        values.push(value);
+    }
+}
+
+fn detect_cycles(model: &mut Model) {
+    let by_name: HashMap<String, usize> = model
+        .beans
+        .iter()
+        .enumerate()
+        .map(|(index, bean)| (bean.name.clone(), index))
+        .collect();
+    let adjacency: Vec<Vec<usize>> = model
+        .beans
+        .iter()
+        .map(|bean| {
+            bean.dependencies
+                .iter()
+                .filter_map(|dependency| by_name.get(dependency).copied())
+                .collect()
+        })
+        .collect();
+
+    let mut state = vec![0u8; model.beans.len()];
+    let mut stack = Vec::new();
+    let mut reported = HashSet::new();
+    let mut cycles: Vec<(String, SourceRef)> = Vec::new();
+
+    for node in 0..model.beans.len() {
+        if state[node] == 0 {
+            find_cycles(
+                node,
+                &adjacency,
+                &mut state,
+                &mut stack,
+                &mut reported,
+                &mut cycles,
+                &model.beans,
+            );
+        }
+    }
+
+    for (message, source) in cycles {
+        model.diagnostics.push(
+            Diagnostic::error("E0230", format!("circular bean dependency: {message}")).at(&source),
+        );
+    }
+}
+
+fn find_cycles(
+    node: usize,
+    adjacency: &[Vec<usize>],
+    state: &mut [u8],
+    stack: &mut Vec<usize>,
+    reported: &mut HashSet<String>,
+    cycles: &mut Vec<(String, SourceRef)>,
+    beans: &[Bean],
+) {
+    state[node] = 1;
+    stack.push(node);
+    for &next in &adjacency[node] {
+        if state[next] == 0 {
+            find_cycles(next, adjacency, state, stack, reported, cycles, beans);
+        } else if state[next] == 1 {
+            if let Some(position) = stack.iter().position(|&index| index == next) {
+                let mut path: Vec<String> = stack[position..]
+                    .iter()
+                    .map(|&index| beans[index].name.clone())
+                    .collect();
+                path.push(beans[next].name.clone());
+                let message = path.join(" -> ");
+                if reported.insert(message.clone()) {
+                    cycles.push((message, beans[stack[position]].source.clone()));
+                }
+            }
+        }
+    }
+    stack.pop();
+    state[node] = 2;
+}
+
+fn validate_accessor_names(model: &mut Model) {
+    let mut seen: HashMap<String, String> = HashMap::new();
+    for bean in &model.beans {
+        let accessor = format!("get_{}", crate::ast::snake_case(&bean.name));
+        if let Some(previous) = seen.insert(accessor.clone(), bean.name.clone()) {
+            model.diagnostics.push(
+                Diagnostic::error(
+                    "E0240",
+                    format!(
+                        "bean names `{previous}` and `{}` produce the same generated accessor `{accessor}`; rename one",
+                        bean.name
+                    ),
+                )
+                .at(&bean.source),
+            );
+        }
+    }
+
+    // Keep proxy names unique and warn if a user type already uses the name.
+    let mut proxy_names: HashMap<String, String> = HashMap::new();
+    for bean in &model.beans {
+        if bean.proxied {
+            let proxy = format!("{}Proxy", bean.struct_name);
+            if let Some(previous) = proxy_names.insert(proxy.clone(), bean.name.clone()) {
+                model.diagnostics.push(
+                    Diagnostic::error(
+                        "E0241",
+                        format!(
+                            "beans `{previous}` and `{}` both need proxy type `{proxy}`; rename one struct",
+                            bean.name
+                        ),
+                    )
+                    .at(&bean.source),
+                );
+            }
+        }
+    }
+}

@@ -1,0 +1,362 @@
+use std::fs;
+use std::path::Path;
+
+use spring_codegen::{generate, GenerationOutcome, GeneratorOptions, Severity};
+
+fn project(beans_source: &str) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir_all(directory.path().join("src")).unwrap();
+    fs::write(
+        directory.path().join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("src/main.rs"),
+        "mod beans;\nfn main() {}\n",
+    )
+    .unwrap();
+    fs::write(directory.path().join("src/beans.rs"), beans_source).unwrap();
+    directory
+}
+
+fn outcome(directory: &tempfile::TempDir) -> GenerationOutcome {
+    generate(&GeneratorOptions::new(directory.path()))
+}
+
+fn assert_error(outcome: &GenerationOutcome, code: &str) {
+    assert!(outcome.code.is_none());
+    assert!(
+        outcome
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error && diagnostic.code == code),
+        "expected {code}, got: {:#?}",
+        outcome.diagnostics
+    );
+}
+
+fn write_output(directory: &tempfile::TempDir, code: &str) {
+    let output = directory.path().join("src/generated/mod.rs");
+    fs::create_dir_all(output.parent().unwrap()).unwrap();
+    fs::write(&output, code).unwrap();
+}
+
+const AOP_SOURCE: &str = r#"
+use spring::prelude::*;
+
+#[service]
+pub struct Repository {
+    #[value("repo.name", default = "Rustacean")]
+    pub(crate) name: String,
+}
+
+pub trait Greeting: Send + Sync {
+    fn greet(&self) -> SpringResult<String>;
+}
+
+#[service(name = "greeter")]
+pub struct GreetingImpl {
+    #[inject]
+    pub(crate) repository: Arc<Repository>,
+}
+
+impl Greeting for GreetingImpl {
+    fn greet(&self) -> SpringResult<String> {
+        Ok(self.repository.name.clone())
+    }
+}
+
+#[aspect(order = 3)]
+pub struct LoggingAspect {
+    #[inject]
+    pub(crate) repository: Arc<Repository>,
+}
+
+impl LoggingAspect {
+    #[around("Greeting.greet")]
+    pub(crate) fn around(
+        &self,
+        pjp: &ProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        pjp.proceed()
+    }
+}
+"#;
+
+#[test]
+fn generates_ioc_aop_and_configuration_wiring() {
+    let directory = project(AOP_SOURCE);
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = outcome.code.expect("code should be generated");
+
+    assert!(code.contains("pub struct GreetingImplProxy"), "{code}");
+    assert!(code.contains("AdviceChain"), "{code}");
+    assert!(code.contains("get_greeter"), "{code}");
+    assert!(code.contains("repo.name"), "{code}");
+    assert!(code.contains("Rustacean"), "{code}");
+    assert!(
+        code.contains("impl crate :: beans :: Greeting for GreetingImplProxy")
+            || code.contains("impl crate::beans::Greeting for GreetingImplProxy")
+    );
+    assert_eq!(
+        outcome
+            .beans
+            .iter()
+            .find(|bean| bean.name == "greeter")
+            .map(|bean| bean.proxied),
+        Some(true)
+    );
+    assert_eq!(outcome.aspects.len(), 1);
+    assert_eq!(outcome.aspects[0].pointcut, "Greeting.greet");
+}
+
+#[test]
+fn missing_injection_target_is_reported() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct Broken {
+            #[inject]
+            pub(crate) missing: Arc<NotDefined>,
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert_error(&outcome, "E0222");
+}
+
+#[test]
+fn detects_circular_dependencies_at_generation_time() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct A {
+            #[inject]
+            pub(crate) b: Arc<B>,
+        }
+        #[service]
+        pub struct B {
+            #[inject]
+            pub(crate) a: Arc<A>,
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert_error(&outcome, "E0230");
+}
+
+#[test]
+fn rejects_aop_on_methods_that_do_not_return_spring_result() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        pub trait Plain: Send + Sync {
+            fn value(&self) -> String;
+        }
+        #[service]
+        pub struct PlainImpl;
+        impl Plain for PlainImpl {
+            fn value(&self) -> String { "x".to_string() }
+        }
+        #[aspect]
+        pub struct Aspect;
+        impl Aspect {
+            #[around("Plain.value")]
+            pub(crate) fn around(
+                &self,
+                pjp: &ProceedingJoinPoint<'_>,
+            ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+                pjp.proceed()
+            }
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert_error(&outcome, "E0201");
+}
+
+#[test]
+fn private_injected_fields_are_rejected() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct Dependency;
+        #[service]
+        pub struct Broken {
+            #[inject]
+            repo: Arc<Dependency>,
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert_error(&outcome, "E0017");
+}
+
+#[test]
+fn config_properties_bind_a_prefix() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        #[configuration]
+        #[config_properties(prefix = "app")]
+        #[derive(serde::Deserialize)]
+        pub struct Settings {
+            pub name: String,
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors());
+    let code = outcome.code.unwrap();
+    assert!(
+        code.contains("bind :: < crate :: beans :: Settings > (\"app\")")
+            || code.contains("bind::<crate::beans::Settings>(\"app\")")
+    );
+}
+
+#[test]
+fn generated_output_is_excluded_from_the_next_scan() {
+    let directory = project(AOP_SOURCE);
+    let first = outcome(&directory);
+    let code = first.code.clone().unwrap();
+    write_output(&directory, &code);
+    let second = outcome(&directory);
+    assert!(!second.has_errors(), "{:#?}", second.diagnostics);
+    assert_eq!(second.beans.len(), first.beans.len());
+    assert_eq!(
+        second.code.as_deref().map(|code| code.len()),
+        first.code.as_deref().map(|code| code.len())
+    );
+}
+
+#[test]
+fn unmatched_pointcut_warns_but_still_generates() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        pub trait Service: Send + Sync {
+            fn run(&self) -> SpringResult<()>;
+        }
+        #[service]
+        pub struct ServiceImpl;
+        impl Service for ServiceImpl {
+            fn run(&self) -> SpringResult<()> { Ok(()) }
+        }
+        #[aspect]
+        pub struct Aspect;
+        impl Aspect {
+            #[before("NoSuchService.run")]
+            pub(crate) fn before(&self, _join_point: &JoinPoint) {}
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    assert!(outcome
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == "W0200"));
+    assert!(outcome.code.is_some());
+}
+
+#[test]
+fn module_paths_are_qualified_for_nested_modules() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir_all(directory.path().join("src/domain")).unwrap();
+    fs::write(
+        directory.path().join("src/main.rs"),
+        "mod domain;\nfn main() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("src/domain/mod.rs"),
+        "pub mod repo;\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("src/domain/repo.rs"),
+        r#"
+        use spring::prelude::*;
+        #[repository]
+        pub struct Repo {
+            #[value("repo.url", default = "memory")]
+            pub(crate) url: String,
+        }
+        "#,
+    )
+    .unwrap();
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = outcome.code.unwrap();
+    assert!(
+        code.contains("crate :: domain :: repo :: Repo")
+            || code.contains("crate::domain::repo::Repo")
+    );
+}
+
+#[test]
+fn output_file_can_be_requested_explicitly() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct Thing;
+        "#,
+    );
+    let mut options = GeneratorOptions::new(directory.path());
+    options.output = Path::new("build/spring_gen.rs").to_path_buf();
+    let outcome = generate(&options);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    assert!(outcome.code.is_some());
+}
+#[test]
+fn optional_dependencies_are_rendered_as_none_when_missing() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct OptionalConsumer {
+            #[inject]
+            pub(crate) missing: Option<Arc<Missing>>,
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = outcome.code.unwrap();
+    assert!(code.contains("missing : None") || code.contains("missing: None"));
+}
+
+#[test]
+fn constructor_injection_is_generated() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct Repository;
+        #[service]
+        pub struct Consumer {
+            repository: Arc<Repository>,
+        }
+        impl Consumer {
+            #[autowired]
+            pub(crate) fn new(repository: Arc<Repository>) -> Self {
+                Self { repository }
+            }
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = outcome.code.unwrap();
+    assert!(code.contains("Consumer :: new") || code.contains("Consumer::new"));
+}

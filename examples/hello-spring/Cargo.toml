@@ -1,0 +1,10 @@
+[package]
+name = "hello-spring"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+spring = { path = "../../crates/spring" }
+serde = { workspace = true }

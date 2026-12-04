@@ -1,0 +1,22 @@
+[spring.application]
+name = "hello-spring"
+
+[spring.dashboard]
+enabled = true
+port = 8090
+
+[greeting]
+prefix = "dear"
+name = "Rustacean"
+punctuation = "!"
+
+[audit]
+enabled = true
+
+[request]
+prefix = "req"
+
+[app]
+name = "Hello Spring"
+version = "0.1.0"
+greeting = "Welcome to annotation-driven Rust"

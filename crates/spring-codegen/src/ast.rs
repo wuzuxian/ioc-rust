@@ -1,0 +1,1812 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use proc_macro2::{Span, TokenStream};
+use syn::parse::ParseStream;
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::{
+    Attribute, Fields, GenericArgument, Ident, Item, ItemEnum, ItemImpl, ItemStruct, ItemTrait,
+    LitBool, LitInt, LitStr, Meta, PathArguments, ReturnType, Token, TraitItem, Type,
+    TypeParamBound, Visibility,
+};
+
+use crate::diagnostic::{Diagnostic, SourceRef};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Component,
+    Service,
+    Repository,
+    Controller,
+    Configuration,
+    Aspect,
+}
+
+impl Role {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Component => "component",
+            Self::Service => "service",
+            Self::Repository => "repository",
+            Self::Controller => "controller",
+            Self::Configuration => "configuration",
+            Self::Aspect => "aspect",
+        }
+    }
+
+    pub fn variant(&self) -> Ident {
+        Ident::new(
+            match self {
+                Self::Component => "Component",
+                Self::Service => "Service",
+                Self::Repository => "Repository",
+                Self::Controller => "Controller",
+                Self::Configuration => "Configuration",
+                Self::Aspect => "Aspect",
+            },
+            Span::call_site(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Singleton,
+    Prototype,
+}
+
+impl Scope {
+    pub fn variant(&self) -> Ident {
+        Ident::new(
+            match self {
+                Self::Singleton => "Singleton",
+                Self::Prototype => "Prototype",
+            },
+            Span::call_site(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdviceKind {
+    Before,
+    AfterReturning,
+    AfterThrowing,
+    After,
+    Around,
+}
+
+impl AdviceKind {
+    pub fn attr_name(&self) -> &'static str {
+        match self {
+            Self::Before => "before",
+            Self::AfterReturning => "after_returning",
+            Self::AfterThrowing => "after_throwing",
+            Self::After => "after",
+            Self::Around => "around",
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        self.attr_name()
+    }
+
+    pub fn variant(&self) -> Ident {
+        Ident::new(
+            match self {
+                Self::Before => "Before",
+                Self::AfterReturning => "AfterReturning",
+                Self::AfterThrowing => "AfterThrowing",
+                Self::After => "After",
+                Self::Around => "Around",
+            },
+            Span::call_site(),
+        )
+    }
+
+    pub fn from_attr(name: &str) -> Option<Self> {
+        match name {
+            "before" => Some(Self::Before),
+            "after_returning" => Some(Self::AfterReturning),
+            "after_throwing" => Some(Self::AfterThrowing),
+            "after" => Some(Self::After),
+            "around" => Some(Self::Around),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct InjectSpec {
+    pub bean: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ValueSpec {
+    pub key: String,
+    pub default: Option<syn::Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub ident: Ident,
+    pub ty: Type,
+    pub inject: Option<InjectSpec>,
+    pub value: Option<ValueSpec>,
+    pub source: SourceRef,
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub ty: Type,
+    pub source: SourceRef,
+}
+
+#[derive(Clone, Debug)]
+pub struct Constructor {
+    pub method: Ident,
+    pub params: Vec<Param>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PostConstruct {
+    pub method: Ident,
+    pub returns_value: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdviceMethod {
+    pub kind: AdviceKind,
+    pub method: String,
+    pub pointcut: String,
+    pub order: i32,
+    pub params: Vec<Type>,
+    pub output: ReturnType,
+    pub source: SourceRef,
+}
+
+#[derive(Clone, Debug)]
+pub struct TraitUse {
+    pub name: String,
+    pub proxy_supported: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructKind {
+    Named,
+    Unit,
+    Tuple,
+}
+
+#[derive(Clone, Debug)]
+pub struct Bean {
+    pub name: String,
+    pub struct_name: String,
+    pub kind: StructKind,
+    pub type_path: syn::Path,
+    pub role: Role,
+    pub scope: Scope,
+    pub lazy: bool,
+    pub primary: bool,
+    pub source: SourceRef,
+    pub fields: Vec<Field>,
+    pub constructor: Option<Constructor>,
+    pub post_construct: Option<PostConstruct>,
+    pub config_properties: Option<String>,
+    pub traits: Vec<TraitUse>,
+    pub advice_methods: Vec<AdviceMethod>,
+    pub aspect_order: i32,
+    pub construction: Option<Construction>,
+    pub dependencies: Vec<String>,
+    pub config_keys: Vec<String>,
+    pub effective_type_name: String,
+    pub proxied: bool,
+    pub advised_methods: BTreeMap<String, BTreeSet<String>>,
+    pub proxy_advices: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Construction {
+    StructLiteral {
+        fields: Vec<(Ident, TokenStream)>,
+    },
+    Constructor {
+        method: Ident,
+        args: Vec<TokenStream>,
+    },
+    ConfigProperties {
+        prefix: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct TraitMethod {
+    pub sig: syn::Signature,
+    pub arg_names: Vec<Ident>,
+    pub source: SourceRef,
+    pub spring_result_inner: Option<Type>,
+    pub is_spring_result: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct TraitModel {
+    pub path: syn::Path,
+    pub methods: Vec<TraitMethod>,
+    pub unsupported: Option<String>,
+}
+
+pub struct Model {
+    pub beans: Vec<Bean>,
+    pub traits: BTreeMap<String, TraitModel>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub type_paths: BTreeMap<String, String>,
+}
+
+pub fn scan(project_root: &Path, src_dir: &Path, output: &Path) -> Model {
+    let mut scanner = Scanner::new(project_root, output);
+    scanner.run(src_dir);
+    scanner.finish()
+}
+
+struct Scanner {
+    project_root: PathBuf,
+    output: PathBuf,
+    type_paths: BTreeMap<String, String>,
+    ambiguous_type_names: HashSet<String>,
+    beans: Vec<Bean>,
+    traits: BTreeMap<String, TraitModel>,
+    raw_impls: Vec<RawImpl>,
+    diagnostics: Vec<Diagnostic>,
+    seen_bean_names: HashSet<String>,
+    seen_struct_names: HashMap<String, SourceRef>,
+    seen_trait_names: HashMap<String, SourceRef>,
+    current_file: String,
+}
+
+struct RawImpl {
+    self_type: String,
+    trait_path: Option<syn::Path>,
+    generic: bool,
+    methods: Vec<RawMethod>,
+    source: SourceRef,
+}
+
+struct RawMethod {
+    sig: syn::Signature,
+    attrs: Vec<Attribute>,
+    vis: Visibility,
+    source: SourceRef,
+}
+
+struct FileContext {
+    display_path: String,
+    module: Vec<String>,
+}
+
+impl Scanner {
+    fn new(project_root: &Path, output: &Path) -> Self {
+        Self {
+            project_root: project_root.to_path_buf(),
+            output: output.to_path_buf(),
+            type_paths: BTreeMap::new(),
+            ambiguous_type_names: HashSet::new(),
+            beans: Vec::new(),
+            traits: BTreeMap::new(),
+            raw_impls: Vec::new(),
+            diagnostics: Vec::new(),
+            seen_bean_names: HashSet::new(),
+            seen_struct_names: HashMap::new(),
+            seen_trait_names: HashMap::new(),
+            current_file: String::new(),
+        }
+    }
+
+    fn run(&mut self, src_dir: &Path) {
+        let root_file = if src_dir.join("main.rs").exists() {
+            src_dir.join("main.rs")
+        } else if src_dir.join("lib.rs").exists() {
+            src_dir.join("lib.rs")
+        } else {
+            self.diagnostics.push(Diagnostic::error(
+                "E0001",
+                format!(
+                    "no crate root found in {} (expected main.rs or lib.rs)",
+                    src_dir.display()
+                ),
+            ));
+            return;
+        };
+
+        let output_dir = self.output.parent().map(Path::to_path_buf);
+        let mut files = Vec::new();
+        for entry in walkdir::WalkDir::new(src_dir)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| {
+                let name = entry.file_name().to_string_lossy();
+                name != "target" && name != ".git"
+            })
+            .filter_map(Result::ok)
+        {
+            let path = entry.path();
+            if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            if path == self.output.as_path() {
+                continue;
+            }
+            if let Some(output_dir) = &output_dir {
+                if path.starts_with(output_dir) {
+                    continue;
+                }
+            }
+            if let Ok(relative) = path.strip_prefix(src_dir) {
+                let first = relative
+                    .components()
+                    .next()
+                    .map(|component| component.as_os_str().to_string_lossy().to_string());
+                if matches!(
+                    first.as_deref(),
+                    Some("bin" | "examples" | "tests" | "benches")
+                ) {
+                    continue;
+                }
+            }
+            if (path.ends_with("main.rs") || path.ends_with("lib.rs")) && path != root_file {
+                // The other crate root belongs to a different target; scanning it
+                // would duplicate module paths.
+                continue;
+            }
+            files.push(path.to_path_buf());
+        }
+        files.sort();
+
+        for path in files {
+            let Some(module) = file_module_path(src_dir, &path) else {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0002",
+                    format!("cannot derive a module path for {}", path.display()),
+                ));
+                continue;
+            };
+            let display_path = path
+                .strip_prefix(&self.project_root)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            let source = match fs::read_to_string(&path) {
+                Ok(source) => source,
+                Err(error) => {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0003",
+                        format!("cannot read {}: {error}", display_path),
+                    ));
+                    continue;
+                }
+            };
+            let file = match syn::parse_file(&source) {
+                Ok(file) => file,
+                Err(error) => {
+                    let source_ref = SourceRef::new(&display_path, error.span());
+                    self.diagnostics.push(
+                        Diagnostic::error("E0004", format!("cannot parse file: {error}"))
+                            .at(&source_ref),
+                    );
+                    continue;
+                }
+            };
+            self.current_file = display_path.clone();
+            let context = FileContext {
+                display_path,
+                module,
+            };
+            self.collect_type_paths(&file.items, &context);
+            self.walk_items(&file.items, &context);
+        }
+    }
+
+    fn collect_type_paths(&mut self, items: &[Item], context: &FileContext) {
+        for item in items {
+            match item {
+                Item::Struct(item) => {
+                    let path = module_type_path(&context.module, &item.ident);
+                    self.record_type(&item.ident, &path);
+                }
+                Item::Enum(item) => {
+                    let path = module_type_path(&context.module, &item.ident);
+                    self.record_type(&item.ident, &path);
+                }
+                Item::Trait(item) => {
+                    let path = module_type_path(&context.module, &item.ident);
+                    self.record_type(&item.ident, &path);
+                }
+                Item::Type(item) => {
+                    let path = module_type_path(&context.module, &item.ident);
+                    self.record_type(&item.ident, &path);
+                }
+                Item::Union(item) => {
+                    let path = module_type_path(&context.module, &item.ident);
+                    self.record_type(&item.ident, &path);
+                }
+                Item::Mod(item) => {
+                    if let Some((_, items)) = &item.content {
+                        let mut module = context.module.clone();
+                        module.push(item.ident.to_string());
+                        let nested = FileContext {
+                            display_path: context.display_path.clone(),
+                            module,
+                        };
+                        self.collect_type_paths(items, &nested);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn record_type(&mut self, ident: &Ident, path: &str) {
+        let name = ident.to_string();
+        if self.type_paths.contains_key(&name)
+            && self.type_paths.get(&name) != Some(&path.to_string())
+        {
+            self.ambiguous_type_names.insert(name.clone());
+            self.type_paths.remove(&name);
+        } else if !self.ambiguous_type_names.contains(&name) {
+            self.type_paths.insert(name, path.to_string());
+        }
+    }
+
+    fn walk_items(&mut self, items: &[Item], context: &FileContext) {
+        for item in items {
+            match item {
+                Item::Struct(item) => self.scan_struct(item, context),
+                Item::Trait(item) => self.scan_trait(item, context),
+                Item::Impl(item) => self.scan_impl(item, context),
+                Item::Enum(item) => self.scan_enum(item, context),
+                Item::Mod(item) => {
+                    if let Some((_, items)) = &item.content {
+                        let mut module = context.module.clone();
+                        module.push(item.ident.to_string());
+                        let nested = FileContext {
+                            display_path: context.display_path.clone(),
+                            module,
+                        };
+                        self.walk_items(items, &nested);
+                    }
+                }
+                Item::Fn(item)
+                    if has_any_stereotype(&item.attrs).is_some()
+                        || find_attr(&item.attrs, "bean").is_some() =>
+                {
+                    let source = SourceRef::new(&context.display_path, item.sig.ident.span());
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0005",
+                            "bean annotations are only supported on structs; #[bean] factory methods are not implemented yet",
+                        )
+                        .at(&source),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn scan_enum(&mut self, item: &ItemEnum, context: &FileContext) {
+        if let Some((name, _)) = has_any_stereotype(&item.attrs) {
+            let source = SourceRef::new(&context.display_path, item.ident.span());
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0006",
+                    format!(
+                        "`#[{name}]` is only supported on structs; `{}` is an enum",
+                        item.ident
+                    ),
+                )
+                .at(&source),
+            );
+        }
+    }
+
+    fn scan_struct(&mut self, item: &ItemStruct, context: &FileContext) {
+        let Some((stereotype_name, role)) = has_any_stereotype(&item.attrs) else {
+            return;
+        };
+        let source = SourceRef::new(&context.display_path, item.ident.span());
+        let struct_name = item.ident.to_string();
+        let type_path_string = module_type_path(&context.module, &item.ident);
+
+        if !item.generics.params.is_empty() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0007",
+                    format!("generic bean structs are not supported yet (`{struct_name}`)"),
+                )
+                .at(&source),
+            );
+            return;
+        }
+        if !is_accessible(&item.vis) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0008",
+                    format!(
+                        "bean struct `{struct_name}` must be `pub` or `pub(crate)` so generated code can construct it"
+                    ),
+                )
+                .at(&source),
+            );
+        }
+        if let Some(previous) = self
+            .seen_struct_names
+            .insert(struct_name.clone(), source.clone())
+        {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0009",
+                    format!(
+                        "duplicate bean struct name `{struct_name}`; first defined at {}",
+                        previous.location()
+                    ),
+                )
+                .at(&source),
+            );
+            return;
+        }
+
+        let mut args = StereoArgs::default();
+        if let Some(attr) = find_attr(&item.attrs, stereotype_name) {
+            match parse_stereo_args(attr) {
+                Ok(parsed) => args = parsed,
+                Err(error) => self.push_syn_error("E0010", error),
+            }
+        }
+        if let Some(attr) = find_attr(&item.attrs, "scope") {
+            match parse_scope_attr(attr) {
+                Ok(scope) => args.scope = Some(scope),
+                Err(error) => self.push_syn_error("E0011", error),
+            }
+        }
+        if find_attr(&item.attrs, "lazy").is_some() {
+            args.lazy = true;
+        }
+        if find_attr(&item.attrs, "primary").is_some() {
+            args.primary = true;
+        }
+        if let Some(attr) = find_attr(&item.attrs, "order") {
+            match parse_order_attr(attr) {
+                Ok(order) => args.order = Some(order),
+                Err(error) => self.push_syn_error("E0012", error),
+            }
+            if role != Role::Aspect {
+                self.diagnostics.push(
+                    Diagnostic::warning(
+                        "W0001",
+                        "`#[order]` only affects aspect ordering; it is ignored on regular beans",
+                    )
+                    .at(&source),
+                );
+            }
+        }
+
+        let config_properties = find_attr(&item.attrs, "config_properties").map(|attr| {
+            match parse_config_properties(attr) {
+                Ok(prefix) => Some(prefix),
+                Err(error) => {
+                    self.push_syn_error("E0013", error);
+                    None
+                }
+            }
+        });
+        let config_properties = config_properties.flatten();
+
+        let kind = match item.fields {
+            Fields::Named(_) => StructKind::Named,
+            Fields::Unit => StructKind::Unit,
+            Fields::Unnamed(_) => StructKind::Tuple,
+        };
+        let mut fields = Vec::new();
+        if let Fields::Named(named) = &item.fields {
+            for field in &named.named {
+                let field_ident = field
+                    .ident
+                    .as_ref()
+                    .expect("named fields always have identifiers");
+                let field_source = SourceRef::new(&context.display_path, field_ident.span());
+                let mut inject = None;
+                let mut value = None;
+                if let Some(attr) = find_attr(&field.attrs, "inject") {
+                    match parse_inject_attr(attr) {
+                        Ok(spec) => inject = Some(spec),
+                        Err(error) => self.push_syn_error("E0014", error),
+                    }
+                }
+                if let Some(attr) = find_attr(&field.attrs, "value") {
+                    match parse_value_attr(attr) {
+                        Ok(spec) => value = Some(spec),
+                        Err(error) => self.push_syn_error("E0015", error),
+                    }
+                }
+                if inject.is_some() && value.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0016",
+                            format!(
+                                "field `{}` cannot be both #[inject] and #[value]",
+                                field_ident
+                            ),
+                        )
+                        .at(&field_source),
+                    );
+                }
+                if (inject.is_some() || value.is_some()) && !is_accessible(&field.vis) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0017",
+                            format!(
+                                "injected field `{}` must be `pub` or `pub(crate)` so generated code can initialize it",
+                                field_ident
+                            ),
+                        )
+                        .at(&field_source),
+                    );
+                }
+                fields.push(Field {
+                    ident: field_ident.clone(),
+                    ty: field.ty.clone(),
+                    inject,
+                    value,
+                    source: field_source,
+                });
+            }
+        }
+
+        let derives_deserialize = has_derive(&item.attrs, "Deserialize");
+        if config_properties.is_some() && !derives_deserialize {
+            self.diagnostics.push(
+                Diagnostic::warning(
+                    "W0002",
+                    format!(
+                        "`{struct_name}` uses #[config_properties] but does not derive serde::Deserialize; generated code will fail to compile"
+                    ),
+                )
+                .at(&source),
+            );
+        }
+
+        let bean_name = args
+            .name
+            .clone()
+            .unwrap_or_else(|| decapitalize(&struct_name));
+        if bean_name.trim().is_empty() {
+            self.diagnostics
+                .push(Diagnostic::error("E0018", "bean name must not be empty").at(&source));
+            return;
+        }
+        if !is_valid_ident(&bean_name) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0018",
+                    format!(
+                        "bean name `{bean_name}` is not a valid Rust identifier; choose a different name"
+                    ),
+                )
+                .at(&source),
+            );
+            return;
+        }
+        if !self.seen_bean_names.insert(bean_name.clone()) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0019",
+                    format!(
+                        "duplicate bean name `{bean_name}`; use `#[{stereotype_name}(name = \"...\")]` to disambiguate"
+                    ),
+                )
+                .at(&source),
+            );
+            return;
+        }
+
+        let mut path: syn::Path =
+            syn::parse_str(&type_path_string).unwrap_or_else(|_| syn::parse_quote!(crate::Unknown));
+        if let Some(segment) = path.segments.last_mut() {
+            segment.arguments = PathArguments::None;
+        }
+
+        self.beans.push(Bean {
+            name: bean_name,
+            struct_name,
+            kind,
+            type_path: path,
+            role,
+            scope: args.scope.unwrap_or(Scope::Singleton),
+            lazy: args.lazy,
+            primary: args.primary,
+            source,
+            fields,
+            constructor: None,
+            post_construct: None,
+            config_properties,
+            traits: Vec::new(),
+            advice_methods: Vec::new(),
+            aspect_order: args.order.unwrap_or(0),
+            construction: None,
+            dependencies: Vec::new(),
+            config_keys: Vec::new(),
+            effective_type_name: String::new(),
+            proxied: false,
+            advised_methods: BTreeMap::new(),
+            proxy_advices: Vec::new(),
+        });
+    }
+
+    fn scan_trait(&mut self, item: &ItemTrait, context: &FileContext) {
+        let name = item.ident.to_string();
+        let source = SourceRef::new(&context.display_path, item.ident.span());
+        if let Some(previous) = self.seen_trait_names.insert(name.clone(), source.clone()) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0020",
+                    format!(
+                        "duplicate local trait name `{name}`; first defined at {}",
+                        previous.location()
+                    ),
+                )
+                .at(&source),
+            );
+            return;
+        }
+
+        let path_string = module_type_path(&context.module, &item.ident);
+        let path: syn::Path =
+            syn::parse_str(&path_string).unwrap_or_else(|_| syn::parse_quote!(crate::Unknown));
+        let mut unsupported = None;
+        if !is_accessible(&item.vis) {
+            unsupported = Some("trait must be `pub` or `pub(crate)`".to_string());
+        }
+        if !item.generics.params.is_empty() {
+            unsupported = Some("generic traits cannot be proxied".to_string());
+        }
+        if item.unsafety.is_some() {
+            unsupported = Some("unsafe traits cannot be proxied".to_string());
+        }
+        if item.auto_token.is_some() {
+            unsupported = Some("auto traits cannot be proxied".to_string());
+        }
+        for supertrait in &item.supertraits {
+            match supertrait {
+                TypeParamBound::Trait(trait_bound) => {
+                    let last = trait_bound
+                        .path
+                        .segments
+                        .last()
+                        .map(|segment| segment.ident.to_string())
+                        .unwrap_or_default();
+                    if !matches!(last.as_str(), "Send" | "Sync" | "Unpin") {
+                        unsupported = Some(format!(
+                            "supertrait `{last}` is not supported by the AOP proxy generator (only Send/Sync auto traits)"
+                        ));
+                    }
+                }
+                TypeParamBound::Lifetime(lifetime) => {
+                    if lifetime.ident != "static" {
+                        unsupported = Some("lifetime supertraits are not supported".to_string());
+                    }
+                }
+                _ => {
+                    unsupported = Some("unsupported supertrait".to_string());
+                }
+            }
+        }
+
+        let mut methods = Vec::new();
+        for trait_item in &item.items {
+            match trait_item {
+                TraitItem::Fn(method) => {
+                    let method_source =
+                        SourceRef::new(&context.display_path, method.sig.ident.span());
+                    if let Some(reason) = unsupported_trait_method(&method.sig) {
+                        unsupported.get_or_insert(reason);
+                    }
+                    let arg_names = match method_arg_names(&method.sig) {
+                        Ok(names) => names,
+                        Err(reason) => {
+                            unsupported.get_or_insert(reason);
+                            Vec::new()
+                        }
+                    };
+                    let (is_spring_result, spring_result_inner) =
+                        spring_result_inner(&method.sig.output);
+                    methods.push(TraitMethod {
+                        sig: method.sig.clone(),
+                        arg_names,
+                        source: method_source,
+                        spring_result_inner,
+                        is_spring_result,
+                    });
+                }
+                TraitItem::Const(item) => {
+                    unsupported.get_or_insert_with(|| {
+                        format!("associated const `{}` is not supported", item.ident)
+                    });
+                }
+                TraitItem::Type(item) => {
+                    unsupported.get_or_insert_with(|| {
+                        format!("associated type `{}` is not supported", item.ident)
+                    });
+                }
+                _ => {
+                    unsupported.get_or_insert_with(|| "unsupported trait item".to_string());
+                }
+            }
+        }
+
+        self.traits.insert(
+            name,
+            TraitModel {
+                path,
+                methods,
+                unsupported,
+            },
+        );
+    }
+
+    fn scan_impl(&mut self, item: &ItemImpl, context: &FileContext) {
+        let self_type = type_last_ident(&item.self_ty);
+        let Some(self_type) = self_type else {
+            return;
+        };
+        let source = SourceRef::new(&context.display_path, item.impl_token.span);
+        let generic = !item.generics.params.is_empty()
+            || !item
+                .generics
+                .where_clause
+                .as_ref()
+                .map(|clause| clause.predicates.is_empty())
+                .unwrap_or(true);
+        let trait_path = item.trait_.as_ref().map(|(_, path, _)| path.clone());
+        let mut methods = Vec::new();
+        for impl_item in &item.items {
+            if let syn::ImplItem::Fn(method) = impl_item {
+                methods.push(RawMethod {
+                    sig: method.sig.clone(),
+                    attrs: method.attrs.clone(),
+                    vis: method.vis.clone(),
+                    source: SourceRef::new(&context.display_path, method.sig.ident.span()),
+                });
+            }
+        }
+        self.raw_impls.push(RawImpl {
+            self_type,
+            trait_path,
+            generic,
+            methods,
+            source,
+        });
+    }
+
+    fn finish(mut self) -> Model {
+        self.attach_impls();
+        self.validate_unique_beans();
+        Model {
+            beans: self.beans,
+            traits: self.traits,
+            diagnostics: self.diagnostics,
+            type_paths: self.type_paths,
+        }
+    }
+
+    fn attach_impls(&mut self) {
+        let raw_impls = std::mem::take(&mut self.raw_impls);
+        let trait_models = self.traits.clone();
+
+        for raw in &raw_impls {
+            let Some(bean_index) = self
+                .beans
+                .iter()
+                .position(|bean| bean.struct_name == raw.self_type)
+            else {
+                continue;
+            };
+
+            match &raw.trait_path {
+                Some(trait_path) => {
+                    let trait_name = trait_path
+                        .segments
+                        .last()
+                        .map(|segment| segment.ident.to_string())
+                        .unwrap_or_default();
+                    if trait_name.is_empty() {
+                        continue;
+                    }
+                    let bean = &mut self.beans[bean_index];
+                    if bean
+                        .traits
+                        .iter()
+                        .any(|existing| existing.name == trait_name)
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::warning(
+                                "W0003",
+                                format!(
+                                    "bean `{}` implements trait `{trait_name}` more than once; using the first implementation",
+                                    bean.name
+                                ),
+                            )
+                            .at(&raw.source),
+                        );
+                        continue;
+                    }
+                    let proxy_supported = match trait_models.get(&trait_name) {
+                        Some(model) => !raw.generic && model.unsupported.is_none(),
+                        None => false,
+                    };
+                    if let Some(reason) = trait_models
+                        .get(&trait_name)
+                        .and_then(|model| model.unsupported.clone())
+                    {
+                        if bean.role != Role::Aspect {
+                            self.diagnostics.push(
+                                Diagnostic::warning(
+                                    "W0004",
+                                    format!(
+                                        "trait `{trait_name}` cannot be used for AOP proxies ({reason}); bean `{}` will not be proxied through it",
+                                        bean.name
+                                    ),
+                                )
+                                .at(&raw.source),
+                            );
+                        }
+                    }
+                    bean.traits.push(TraitUse {
+                        name: trait_name,
+                        proxy_supported,
+                    });
+                }
+                None => {
+                    if raw.generic {
+                        continue;
+                    }
+                    self.attach_lifecycle_methods(bean_index, raw);
+                }
+            }
+        }
+    }
+
+    fn attach_lifecycle_methods(&mut self, bean_index: usize, raw: &RawImpl) {
+        let bean_name = self.beans[bean_index].name.clone();
+        for method in &raw.methods {
+            if find_attr(&method.attrs, "autowired").is_some() {
+                if self.beans[bean_index].constructor.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0021",
+                            format!(
+                                "bean `{bean_name}` has more than one #[autowired] constructor"
+                            ),
+                        )
+                        .at(&method.source),
+                    );
+                    continue;
+                }
+                if !is_accessible(&method.vis) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0022",
+                            format!(
+                                "the #[autowired] constructor for bean `{bean_name}` must be `pub` or `pub(crate)`"
+                            ),
+                        )
+                        .at(&method.source),
+                    );
+                }
+                if method.sig.receiver().is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0023",
+                            "#[autowired] must be placed on an associated constructor without `self`",
+                        )
+                        .at(&method.source),
+                    );
+                }
+                if !method.sig.generics.params.is_empty() || method.sig.asyncness.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0024",
+                            "#[autowired] constructors cannot be generic or async",
+                        )
+                        .at(&method.source),
+                    );
+                }
+                let mut params = Vec::new();
+                for input in &method.sig.inputs {
+                    match input {
+                        syn::FnArg::Typed(pat_type) => params.push(Param {
+                            ty: (*pat_type.ty).clone(),
+                            source: SourceRef::new(&method.source.file, pat_type.ty.span()),
+                        }),
+                        syn::FnArg::Receiver(_) => {}
+                    }
+                }
+                self.beans[bean_index].constructor = Some(Constructor {
+                    method: method.sig.ident.clone(),
+                    params,
+                });
+            }
+
+            if find_attr(&method.attrs, "post_construct").is_some() {
+                if self.beans[bean_index].post_construct.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0025",
+                            format!(
+                                "bean `{bean_name}` has more than one #[post_construct] method"
+                            ),
+                        )
+                        .at(&method.source),
+                    );
+                    continue;
+                }
+                if !is_accessible(&method.vis) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0026",
+                            format!(
+                                "the #[post_construct] method for bean `{bean_name}` must be `pub` or `pub(crate)`"
+                            ),
+                        )
+                        .at(&method.source),
+                    );
+                }
+                let has_extra_args = method
+                    .sig
+                    .inputs
+                    .iter()
+                    .any(|input| matches!(input, syn::FnArg::Typed(_)));
+                if method.sig.receiver().is_none() || has_extra_args {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0027",
+                            "#[post_construct] methods must take `&self` or `&mut self` and no other arguments",
+                        )
+                        .at(&method.source),
+                    );
+                }
+                let returns_value = !matches!(method.sig.output, ReturnType::Default)
+                    && !is_unit_type(&method.sig.output);
+                self.beans[bean_index].post_construct = Some(PostConstruct {
+                    method: method.sig.ident.clone(),
+                    returns_value,
+                });
+            }
+
+            if find_attr(&method.attrs, "pre_destroy").is_some() {
+                self.diagnostics.push(
+                    Diagnostic::warning(
+                        "W0005",
+                        "#[pre_destroy] is not executed yet; implement Drop for now",
+                    )
+                    .at(&method.source),
+                );
+            }
+
+            if find_attr(&method.attrs, "pointcut").is_some() {
+                self.diagnostics.push(
+                    Diagnostic::warning(
+                        "W0006",
+                        "#[pointcut] on a method is ignored; put the pointcut string directly on the advice attribute",
+                    )
+                    .at(&method.source),
+                );
+            }
+
+            if find_attr(&method.attrs, "bean").is_some() {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0034",
+                        "#[bean] factory methods are not implemented yet; use an #[autowired] constructor instead",
+                    )
+                    .at(&method.source),
+                );
+            }
+        }
+
+        if self.beans[bean_index].role == Role::Aspect {
+            self.attach_advice_methods(bean_index, raw);
+        }
+    }
+
+    fn attach_advice_methods(&mut self, bean_index: usize, raw: &RawImpl) {
+        let aspect_name = self.beans[bean_index].name.clone();
+        let default_order = self.beans[bean_index].aspect_order;
+        for method in &raw.methods {
+            let mut found: Option<(AdviceKind, &Attribute)> = None;
+            for attr in &method.attrs {
+                if let Some(kind) = AdviceKind::from_attr(&attr_last_name(attr)) {
+                    if found.is_some() {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0028",
+                                "a method can have only one advice annotation",
+                            )
+                            .at(&method.source),
+                        );
+                    }
+                    found = Some((kind, attr));
+                }
+            }
+            let Some((kind, attr)) = found else {
+                continue;
+            };
+            if !is_accessible(&method.vis) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0029",
+                        format!(
+                            "advice method `{}` of aspect `{aspect_name}` must be `pub` or `pub(crate)`",
+                            method.sig.ident
+                        ),
+                    )
+                    .at(&method.source),
+                );
+            }
+            if method.sig.receiver().is_none()
+                || !method.sig.generics.params.is_empty()
+                || method.sig.asyncness.is_some()
+            {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0030",
+                        "advice methods must be synchronous methods taking `&self`",
+                    )
+                    .at(&method.source),
+                );
+            }
+            let expected_params: usize = match kind {
+                AdviceKind::Before
+                | AdviceKind::AfterReturning
+                | AdviceKind::After
+                | AdviceKind::Around => 1,
+                AdviceKind::AfterThrowing => 2,
+            };
+            let actual_params = method
+                .sig
+                .inputs
+                .iter()
+                .filter(|input| matches!(input, syn::FnArg::Typed(_)))
+                .count();
+            if actual_params != expected_params {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0031",
+                        format!(
+                            "advice `{}` expects {expected_params} parameter(s), but `{}` has {actual_params}",
+                            kind.as_str(),
+                            method.sig.ident
+                        ),
+                    )
+                    .at(&method.source),
+                );
+            }
+            match parse_advice_attr(attr) {
+                Ok((pointcut, order)) => {
+                    let params = method
+                        .sig
+                        .inputs
+                        .iter()
+                        .filter_map(|input| match input {
+                            syn::FnArg::Typed(pat_type) => Some((*pat_type.ty).clone()),
+                            syn::FnArg::Receiver(_) => None,
+                        })
+                        .collect();
+                    self.beans[bean_index].advice_methods.push(AdviceMethod {
+                        kind,
+                        method: method.sig.ident.to_string(),
+                        pointcut,
+                        order: order.unwrap_or(default_order),
+                        params,
+                        output: method.sig.output.clone(),
+                        source: method.source.clone(),
+                    });
+                }
+                Err(error) => self.push_syn_error("E0032", error),
+            }
+        }
+    }
+
+    fn validate_unique_beans(&mut self) {
+        // Bean names were checked while scanning. This catches cases where a
+        // name was added for a struct that later failed validation.
+        let mut names = HashSet::new();
+        let mut duplicates = Vec::new();
+        for bean in &self.beans {
+            if !names.insert(bean.name.clone()) {
+                duplicates.push(bean.source.clone());
+            }
+        }
+        for source in duplicates {
+            self.diagnostics
+                .push(Diagnostic::error("E0033", "duplicate bean name").at(&source));
+        }
+    }
+
+    fn push_syn_error(&mut self, code: &str, error: syn::Error) {
+        let file = if self.current_file.is_empty() {
+            "<attribute>".to_string()
+        } else {
+            self.current_file.clone()
+        };
+        let source = SourceRef::new(file, error.span());
+        self.diagnostics
+            .push(Diagnostic::error(code, error.to_string()).at(&source));
+    }
+}
+
+#[derive(Default)]
+struct StereoArgs {
+    name: Option<String>,
+    scope: Option<Scope>,
+    lazy: bool,
+    primary: bool,
+    order: Option<i32>,
+}
+
+fn has_any_stereotype(attrs: &[Attribute]) -> Option<(&'static str, Role)> {
+    const STEREOTYPES: &[(&str, Role)] = &[
+        ("component", Role::Component),
+        ("service", Role::Service),
+        ("repository", Role::Repository),
+        ("controller", Role::Controller),
+        ("configuration", Role::Configuration),
+        ("aspect", Role::Aspect),
+    ];
+    if let Some((name, role)) = STEREOTYPES
+        .iter()
+        .find(|(name, _)| find_attr(attrs, name).is_some())
+    {
+        return Some((name, *role));
+    }
+    if find_attr(attrs, "config_properties").is_some() {
+        return Some(("config_properties", Role::Configuration));
+    }
+    None
+}
+
+fn attr_last_name(attr: &Attribute) -> String {
+    attr.path()
+        .segments
+        .last()
+        .map(|segment| segment.ident.to_string())
+        .unwrap_or_default()
+}
+
+fn find_attr<'a>(attrs: &'a [Attribute], name: &str) -> Option<&'a Attribute> {
+    attrs.iter().find(|attr| attr_last_name(attr) == name)
+}
+
+fn has_derive(attrs: &[Attribute], derive_name: &str) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("derive") {
+            return false;
+        }
+        attr.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
+            .map(|paths| {
+                paths.iter().any(|path| {
+                    path.segments
+                        .last()
+                        .map(|segment| segment.ident == derive_name)
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false)
+    })
+}
+
+fn is_accessible(vis: &Visibility) -> bool {
+    match vis {
+        Visibility::Public(_) => true,
+        Visibility::Restricted(restricted) => restricted.path.is_ident("crate"),
+        Visibility::Inherited => false,
+    }
+}
+
+fn parse_stereo_args(attr: &Attribute) -> syn::Result<StereoArgs> {
+    let mut args = StereoArgs::default();
+    match &attr.meta {
+        Meta::Path(_) => {}
+        Meta::List(_) => {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("name") {
+                    let value: LitStr = meta.value()?.parse()?;
+                    args.name = Some(value.value());
+                } else if meta.path.is_ident("scope") {
+                    let value: LitStr = meta.value()?.parse()?;
+                    args.scope = Some(parse_scope_name(&value)?);
+                } else if meta.path.is_ident("lazy") {
+                    if meta.input.peek(Token![=]) {
+                        let value: LitBool = meta.value()?.parse()?;
+                        args.lazy = value.value();
+                    } else {
+                        args.lazy = true;
+                    }
+                } else if meta.path.is_ident("primary") {
+                    if meta.input.peek(Token![=]) {
+                        let value: LitBool = meta.value()?.parse()?;
+                        args.primary = value.value();
+                    } else {
+                        args.primary = true;
+                    }
+                } else if meta.path.is_ident("order") {
+                    let value: LitInt = meta.value()?.parse()?;
+                    args.order = Some(value.base10_parse()?);
+                } else {
+                    return Err(meta.error(
+                        "unsupported annotation argument; expected name, scope, lazy, primary or order",
+                    ));
+                }
+                Ok(())
+            })?;
+        }
+        Meta::NameValue(_) => {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "expected `#[service]` or `#[service(name = \"...\")]`",
+            ));
+        }
+    }
+    Ok(args)
+}
+
+fn parse_scope_name(value: &LitStr) -> syn::Result<Scope> {
+    match value.value().as_str() {
+        "singleton" => Ok(Scope::Singleton),
+        "prototype" => Ok(Scope::Prototype),
+        other => Err(syn::Error::new(
+            value.span(),
+            format!("unknown scope `{other}`; expected `singleton` or `prototype`"),
+        )),
+    }
+}
+
+fn parse_scope_attr(attr: &Attribute) -> syn::Result<Scope> {
+    match &attr.meta {
+        Meta::List(_) => {
+            let value: LitStr = attr.parse_args()?;
+            parse_scope_name(&value)
+        }
+        Meta::NameValue(name_value) => {
+            if let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(value),
+                ..
+            }) = &name_value.value
+            {
+                parse_scope_name(value)
+            } else {
+                Err(syn::Error::new_spanned(
+                    &name_value.value,
+                    "expected a string literal",
+                ))
+            }
+        }
+        Meta::Path(_) => Err(syn::Error::new_spanned(
+            attr,
+            "expected #[scope(\"singleton\")] or #[scope(\"prototype\")]",
+        )),
+    }
+}
+
+fn parse_order_attr(attr: &Attribute) -> syn::Result<i32> {
+    match &attr.meta {
+        Meta::List(_) => {
+            let value: LitInt = attr.parse_args()?;
+            value.base10_parse()
+        }
+        Meta::NameValue(name_value) => {
+            if let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Int(value),
+                ..
+            }) = &name_value.value
+            {
+                value.base10_parse()
+            } else {
+                Err(syn::Error::new_spanned(
+                    &name_value.value,
+                    "expected an integer literal",
+                ))
+            }
+        }
+        Meta::Path(_) => Err(syn::Error::new_spanned(attr, "expected #[order(0)]")),
+    }
+}
+
+fn parse_config_properties(attr: &Attribute) -> syn::Result<String> {
+    match &attr.meta {
+        Meta::Path(_) => Ok(String::new()),
+        Meta::NameValue(name_value) => {
+            if let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(value),
+                ..
+            }) = &name_value.value
+            {
+                Ok(value.value())
+            } else {
+                Err(syn::Error::new_spanned(
+                    &name_value.value,
+                    "expected a string literal prefix",
+                ))
+            }
+        }
+        Meta::List(_) => {
+            if let Ok(value) = attr.parse_args::<LitStr>() {
+                return Ok(value.value());
+            }
+            let mut prefix = None;
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("prefix") {
+                    let value: LitStr = meta.value()?.parse()?;
+                    prefix = Some(value.value());
+                    Ok(())
+                } else {
+                    Err(meta.error("expected `prefix = \"...\"`"))
+                }
+            })?;
+            Ok(prefix.unwrap_or_default())
+        }
+    }
+}
+
+fn parse_inject_attr(attr: &Attribute) -> syn::Result<InjectSpec> {
+    let mut bean = None;
+    match &attr.meta {
+        Meta::Path(_) => {}
+        Meta::List(_) => {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("bean") || meta.path.is_ident("name") {
+                    let value: LitStr = meta.value()?.parse()?;
+                    bean = Some(value.value());
+                    Ok(())
+                } else {
+                    Err(meta.error("expected `#[inject]` or `#[inject(bean = \"...\")]`"))
+                }
+            })?;
+        }
+        Meta::NameValue(_) => {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "expected #[inject] or #[inject(bean = \"...\")]",
+            ));
+        }
+    }
+    Ok(InjectSpec { bean })
+}
+
+fn parse_value_attr(attr: &Attribute) -> syn::Result<ValueSpec> {
+    attr.parse_args_with(|input: ParseStream| {
+        let key: LitStr = input.parse().map_err(|_| {
+            syn::Error::new(
+                input.span(),
+                "expected a configuration key string, e.g. #[value(\"server.port\")]",
+            )
+        })?;
+        let mut default = None;
+        while !input.is_empty() {
+            input.parse::<Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            let ident: Ident = input.parse()?;
+            if ident == "default" {
+                input.parse::<Token![=]>()?;
+                default = Some(input.parse::<syn::Expr>()?);
+            } else {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    "unsupported #[value] argument; expected `default = <expr>`",
+                ));
+            }
+        }
+        Ok(ValueSpec {
+            key: key.value(),
+            default,
+        })
+    })
+}
+
+fn parse_advice_attr(attr: &Attribute) -> syn::Result<(String, Option<i32>)> {
+    attr.parse_args_with(|input: ParseStream| {
+        let pointcut: LitStr = input.parse().map_err(|_| {
+            syn::Error::new(
+                input.span(),
+                "expected a pointcut string, e.g. #[around(\"GreetingService.*\")]",
+            )
+        })?;
+        let mut order = None;
+        while !input.is_empty() {
+            input.parse::<Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            let ident: Ident = input.parse()?;
+            if ident == "order" {
+                input.parse::<Token![=]>()?;
+                let value: LitInt = input.parse()?;
+                order = Some(value.base10_parse()?);
+            } else {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    "unsupported advice argument; expected `order = <int>`",
+                ));
+            }
+        }
+        Ok((pointcut.value(), order))
+    })
+}
+
+fn unsupported_trait_method(sig: &syn::Signature) -> Option<String> {
+    if sig.asyncness.is_some() {
+        return Some(format!("method `{}` is async", sig.ident));
+    }
+    if !sig.generics.params.is_empty() {
+        return Some(format!("method `{}` is generic", sig.ident));
+    }
+    if sig
+        .generics
+        .where_clause
+        .as_ref()
+        .map(|clause| !clause.predicates.is_empty())
+        .unwrap_or(false)
+    {
+        return Some(format!("method `{}` has a where clause", sig.ident));
+    }
+    if sig.variadic.is_some() {
+        return Some(format!("method `{}` is variadic", sig.ident));
+    }
+    if let Some(receiver) = sig.receiver() {
+        if receiver.reference.is_none() || receiver.mutability.is_some() {
+            return Some(format!(
+                "method `{}` must take `&self` to be proxied",
+                sig.ident
+            ));
+        }
+    } else {
+        return Some(format!(
+            "associated function `{}` has no receiver",
+            sig.ident
+        ));
+    }
+    if let ReturnType::Type(_, ty) = &sig.output {
+        if type_contains_reference(ty) {
+            return Some(format!(
+                "method `{}` returns a borrowed value, which cannot be boxed by the AOP proxy",
+                sig.ident
+            ));
+        }
+        if matches!(**ty, Type::ImplTrait(_)) {
+            return Some(format!("method `{}` returns `impl Trait`", sig.ident));
+        }
+        if type_contains_self(ty) {
+            return Some(format!(
+                "method `{}` uses `Self` in its return type",
+                sig.ident
+            ));
+        }
+    }
+    for arg in &sig.inputs {
+        if let syn::FnArg::Typed(arg) = arg {
+            if type_contains_self(&arg.ty) {
+                return Some(format!(
+                    "method `{}` uses `Self` in its parameters",
+                    sig.ident
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn method_arg_names(sig: &syn::Signature) -> Result<Vec<Ident>, String> {
+    let mut names = Vec::new();
+    for input in &sig.inputs {
+        match input {
+            syn::FnArg::Receiver(receiver) => {
+                if receiver.reference.is_none() || receiver.mutability.is_some() {
+                    return Err("only `&self` methods can be proxied".to_string());
+                }
+            }
+            syn::FnArg::Typed(pat_type) => match &*pat_type.pat {
+                syn::Pat::Ident(ident) => names.push(ident.ident.clone()),
+                _ => {
+                    return Err(
+                        "AOP methods must use simple identifier patterns for parameters"
+                            .to_string(),
+                    )
+                }
+            },
+        }
+    }
+    Ok(names)
+}
+
+fn spring_result_inner(output: &ReturnType) -> (bool, Option<Type>) {
+    let ReturnType::Type(_, ty) = output else {
+        return (false, None);
+    };
+    let Type::Path(path) = &**ty else {
+        return (false, None);
+    };
+    if path.qself.is_some() {
+        return (false, None);
+    }
+    let Some(segment) = path.path.segments.last() else {
+        return (false, None);
+    };
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return (false, None);
+    };
+    let types: Vec<&Type> = arguments
+        .args
+        .iter()
+        .filter_map(|argument| match argument {
+            GenericArgument::Type(ty) => Some(ty),
+            _ => None,
+        })
+        .collect();
+    if segment.ident == "SpringResult" {
+        return (true, types.first().map(|ty| (*ty).clone()));
+    }
+    if segment.ident == "Result" && types.len() == 2 {
+        if let Type::Path(error_path) = types[1] {
+            let is_spring_error = error_path
+                .path
+                .segments
+                .last()
+                .map(|segment| segment.ident == "SpringError")
+                .unwrap_or(false);
+            if is_spring_error {
+                return (true, types.first().map(|ty| (*ty).clone()));
+            }
+        }
+    }
+    (false, None)
+}
+
+fn type_contains_reference(ty: &Type) -> bool {
+    match ty {
+        Type::Reference(_) => true,
+        Type::Path(path) => path.path.segments.iter().any(|segment| {
+            if let PathArguments::AngleBracketed(arguments) = &segment.arguments {
+                arguments.args.iter().any(|argument| match argument {
+                    GenericArgument::Type(ty) => type_contains_reference(ty),
+                    _ => false,
+                })
+            } else {
+                false
+            }
+        }),
+        Type::Slice(slice) => type_contains_reference(&slice.elem),
+        Type::Array(array) => type_contains_reference(&array.elem),
+        Type::Tuple(tuple) => tuple.elems.iter().any(type_contains_reference),
+        Type::Paren(paren) => type_contains_reference(&paren.elem),
+        Type::Group(group) => type_contains_reference(&group.elem),
+        _ => false,
+    }
+}
+
+fn type_contains_self(ty: &Type) -> bool {
+    match ty {
+        Type::Path(path) => {
+            path.path
+                .segments
+                .iter()
+                .any(|segment| segment.ident == "Self")
+                || path.path.segments.iter().any(|segment| {
+                    if let PathArguments::AngleBracketed(arguments) = &segment.arguments {
+                        arguments.args.iter().any(|argument| match argument {
+                            GenericArgument::Type(ty) => type_contains_self(ty),
+                            _ => false,
+                        })
+                    } else {
+                        false
+                    }
+                })
+        }
+        Type::Reference(reference) => type_contains_self(&reference.elem),
+        Type::Slice(slice) => type_contains_self(&slice.elem),
+        Type::Array(array) => type_contains_self(&array.elem),
+        Type::Tuple(tuple) => tuple.elems.iter().any(type_contains_self),
+        Type::Paren(paren) => type_contains_self(&paren.elem),
+        Type::Group(group) => type_contains_self(&group.elem),
+        _ => false,
+    }
+}
+
+fn is_unit_type(output: &ReturnType) -> bool {
+    matches!(
+        output,
+        ReturnType::Type(_, ty)
+            if matches!(&**ty, Type::Tuple(tuple) if tuple.elems.is_empty())
+    )
+}
+
+fn type_last_ident(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(path) if path.qself.is_none() => path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string()),
+        _ => None,
+    }
+}
+
+fn module_type_path(module: &[String], ident: &Ident) -> String {
+    if module.is_empty() {
+        format!("crate::{ident}")
+    } else {
+        format!("crate::{}::{ident}", module.join("::"))
+    }
+}
+
+fn file_module_path(src_dir: &Path, path: &Path) -> Option<Vec<String>> {
+    let relative = path.strip_prefix(src_dir).ok()?;
+    let mut parts: Vec<String> = relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().to_string())
+        .collect();
+    let last = parts.pop()?;
+    let stem = last.strip_suffix(".rs")?;
+    if stem == "main" || stem == "lib" {
+        return Some(Vec::new());
+    }
+    if stem != "mod" {
+        parts.push(stem.to_string());
+    }
+    if parts.iter().any(|part| !is_valid_ident(part)) {
+        return None;
+    }
+    Some(parts)
+}
+
+fn is_valid_ident(value: &str) -> bool {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) if first == '_' || first.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+}
+
+pub fn decapitalize(name: &str) -> String {
+    let mut chars: Vec<char> = name.chars().collect();
+    if chars.len() >= 2 && chars[0].is_uppercase() && chars[1].is_uppercase() {
+        return name.to_string();
+    }
+    if let Some(first) = chars.first_mut() {
+        if let Some(lower) = first.to_lowercase().next() {
+            *first = lower;
+        }
+    }
+    chars.into_iter().collect()
+}
+
+pub fn snake_case(name: &str) -> String {
+    let mut output = String::with_capacity(name.len() + 4);
+    let chars: Vec<char> = name.chars().collect();
+    for (index, ch) in chars.iter().enumerate() {
+        if ch.is_uppercase() {
+            let previous_is_lower =
+                index > 0 && (chars[index - 1].is_lowercase() || chars[index - 1].is_ascii_digit());
+            let next_is_lower = index + 1 < chars.len() && chars[index + 1].is_lowercase();
+            if index > 0 && (previous_is_lower || next_is_lower) {
+                output.push('_');
+            }
+            output.push(ch.to_ascii_lowercase());
+        } else {
+            output.push(*ch);
+        }
+    }
+    output
+}
