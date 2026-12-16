@@ -239,6 +239,72 @@ fn lazy_injection_targets_are_recorded_for_the_wiring_report() {
 }
 
 #[test]
+fn definitions_and_metadata_carry_wiring_decisions() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+
+        pub trait Repo: Send + Sync {
+            fn save(&self) -> SpringResult<()>;
+        }
+
+        #[service]
+        pub struct MemoryRepo;
+
+        impl Repo for MemoryRepo {
+            fn save(&self) -> SpringResult<()> {
+                Ok(())
+            }
+        }
+
+        #[service(name = "diskRepo", primary)]
+        pub struct DiskRepo;
+
+        impl Repo for DiskRepo {
+            fn save(&self) -> SpringResult<()> {
+                Ok(())
+            }
+        }
+
+        #[service]
+        pub struct Saver {
+            #[inject]
+            pub(crate) repo: Arc<dyn Repo>,
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("code should be generated"));
+
+    // The definition records the full decision: two candidates, the primary
+    // wins, and the reason explains why.
+    assert!(
+        code.contains("::spring::WiringInfo{owner:\"saver\".to_string()"),
+        "{code}"
+    );
+    assert!(code.contains("site:\"field`repo`\".to_string()"), "{code}");
+    assert!(
+        code.contains("candidates:vec![\"diskRepo\".to_string(),\"memoryRepo\".to_string()]"),
+        "{code}"
+    );
+    assert!(
+        code.contains("selected:vec![\"diskRepo\".to_string()]"),
+        "{code}"
+    );
+    assert!(
+        code.contains("reason:\"primarycandidate\".to_string()"),
+        "{code}"
+    );
+
+    // The exported beans.json contract carries the same decisions so
+    // dependent applications keep the wiring story for imported beans.
+    let metadata = outcome.metadata.expect("metadata should be generated");
+    assert!(metadata.contains("\"wiring\""), "{metadata}");
+    assert!(metadata.contains("\"primary candidate\""), "{metadata}");
+}
+
+#[test]
 fn rejects_aop_on_methods_that_do_not_return_spring_result() {
     let directory = project(
         r#"

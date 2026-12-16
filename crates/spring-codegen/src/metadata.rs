@@ -1,10 +1,16 @@
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::ast::{Model, Role, Scope};
+use crate::resolve::WiringDecision;
 
 /// Machine-readable bean contract exported by a library crate. Applications
 /// import this file to wire cross-crate dependencies.
-pub fn render(model: &Model, module_name: &str, package_name: Option<&str>) -> String {
+pub fn render(
+    model: &Model,
+    module_name: &str,
+    package_name: Option<&str>,
+    decisions: &[WiringDecision],
+) -> String {
     let beans: Vec<Value> = model
         .beans
         .iter()
@@ -43,24 +49,47 @@ pub fn render(model: &Model, module_name: &str, package_name: Option<&str>) -> S
                 Scope::Singleton => "singleton",
                 Scope::Prototype => "prototype",
             };
+            let wiring: Vec<Value> = decisions
+                .iter()
+                .filter(|decision| decision.owner == bean.name.as_str())
+                .map(|decision| {
+                    json!({
+                        "owner": decision.owner,
+                        "site": decision.site,
+                        "requested": decision.requested,
+                        "candidates": decision.candidates,
+                        "selected": decision.selected,
+                        "reason": decision.reason,
+                    })
+                })
+                .collect();
 
-            json!({
-                "name": bean.name,
-                "struct_name": bean.struct_name,
-                "type_path": type_path,
-                "effective_path": effective_path,
-                "role": role,
-                "scope": scope,
-                "lazy": bean.lazy,
-                "primary": bean.primary,
-                "public": bean.public,
-                "proxied": bean.proxied,
-                "dependencies": bean.dependencies,
-                "config_keys": bean.config_keys,
-                "traits": traits,
-                "accessor": format!("{module_name}::get_{}", crate::ast::snake_case(&bean.name)),
-                "source": bean.source.location(),
-            })
+            let mut entry = Map::new();
+            entry.insert("name".into(), json!(bean.name));
+            entry.insert("struct_name".into(), json!(bean.struct_name));
+            entry.insert("type_path".into(), json!(type_path));
+            entry.insert("effective_path".into(), json!(effective_path));
+            entry.insert("role".into(), json!(role));
+            entry.insert("scope".into(), json!(scope));
+            entry.insert("lazy".into(), json!(bean.lazy));
+            entry.insert("primary".into(), json!(bean.primary));
+            entry.insert("public".into(), json!(bean.public));
+            entry.insert("proxied".into(), json!(bean.proxied));
+            entry.insert("dependencies".into(), json!(bean.dependencies));
+            entry.insert("config_keys".into(), json!(bean.config_keys));
+            entry.insert("traits".into(), json!(traits));
+            entry.insert(
+                "accessor".into(),
+                json!(format!(
+                    "{module_name}::get_{}",
+                    crate::ast::snake_case(&bean.name)
+                )),
+            );
+            entry.insert("source".into(), json!(bean.source.location()));
+            if !wiring.is_empty() {
+                entry.insert("wiring".into(), json!(wiring));
+            }
+            Value::Object(entry)
         })
         .collect();
 

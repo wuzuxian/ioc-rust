@@ -400,7 +400,7 @@ impl Container {
                                 cell.condition.notify_all();
                             }
                             lock(&self.creation_order).push(definition.name.clone());
-                            self.events.emit_timed(
+                            self.events.emit_timed_wiring(
                                 "created",
                                 Some(definition.name.clone()),
                                 format!(
@@ -408,6 +408,7 @@ impl Container {
                                     definition.effective_type_name, definition.name
                                 ),
                                 duration_ms,
+                                &definition.wiring,
                             );
                             return Ok(instance);
                         }
@@ -471,12 +472,19 @@ impl Container {
                 }
             }
         };
-        self.events.emit_timed(
-            if result.is_ok() { "created" } else { "failed" },
-            Some(definition.name.clone()),
-            message,
-            duration_ms,
-        );
+        let kind = if result.is_ok() { "created" } else { "failed" };
+        if result.is_ok() && !definition.wiring.is_empty() {
+            self.events.emit_timed_wiring(
+                kind,
+                Some(definition.name.clone()),
+                message,
+                duration_ms,
+                &definition.wiring,
+            );
+        } else {
+            self.events
+                .emit_timed(kind, Some(definition.name.clone()), message, duration_ms);
+        }
         let _ = count;
         result
     }

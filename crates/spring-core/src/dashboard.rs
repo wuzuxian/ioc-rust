@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, StatusCode};
 
-use crate::bean::{AdviceInfo, BeanDefinition};
+use crate::bean::{AdviceInfo, BeanDefinition, WiringInfo};
 use crate::container::RuntimeState;
 use crate::event::BeanEvent;
 use crate::lifecycle::{AppContext, ReadySignal, Server};
@@ -242,6 +242,10 @@ fn route(
         return json_value(200, &beans(container));
     }
 
+    if path == "/api/wiring" {
+        return json_value(200, &wiring(container));
+    }
+
     if let Some(rest) = path.strip_prefix("/api/beans/") {
         let mut segments = rest.split('/');
         let name = percent_decode(segments.next().unwrap_or_default(), false);
@@ -366,6 +370,7 @@ pub struct BeanView {
     pub config_keys: Vec<String>,
     pub aspects: Vec<String>,
     pub advices: Vec<AdviceInfo>,
+    pub wiring: Vec<WiringInfo>,
     pub source: String,
     pub proxied: bool,
     pub prototype_created: u64,
@@ -433,6 +438,7 @@ fn view_for(
         config_keys: definition.config_keys.clone(),
         aspects: definition.aspects.clone(),
         advices: definition.advices.clone(),
+        wiring: definition.wiring.clone(),
         source: definition.source.clone(),
         proxied: definition.is_proxied(),
         prototype_created: 0,
@@ -569,6 +575,20 @@ fn aspects(container: &Container) -> Value {
         }));
     }
     json!({ "aspects": list })
+}
+
+/// Every resolved injection decision across all definitions, oldest
+/// definition first — the runtime mirror of the generated wiring report.
+fn wiring(container: &Container) -> Value {
+    let entries: Vec<&WiringInfo> = container
+        .definitions()
+        .iter()
+        .flat_map(|definition| definition.wiring.iter())
+        .collect();
+    json!({
+        "decisions": entries,
+        "count": entries.len(),
+    })
 }
 
 fn graph(container: &Container) -> Value {

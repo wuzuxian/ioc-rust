@@ -109,6 +109,47 @@ fn dashboard_serves_beans_and_supports_actions() {
 }
 
 #[test]
+fn dashboard_serves_wiring_decisions_and_bean_summaries() {
+    let definition = BeanDefinition::builder("greeter")
+        .type_name("Greeter")
+        .wiring(vec![spring_core::WiringInfo {
+            owner: "greeter".to_string(),
+            site: "field `repository`".to_string(),
+            requested: "trait `GreetingRepository`".to_string(),
+            candidates: vec!["inMemory".to_string(), "redis".to_string()],
+            selected: vec!["inMemory".to_string()],
+            reason: "primary candidate".to_string(),
+        }])
+        .factory(|_| Ok(Arc::new("hello".to_string())))
+        .build();
+    let container = Arc::new(Container::new(Config::empty(), vec![definition]).unwrap());
+    let dashboard = container
+        .start_dashboard(DashboardOptions {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+        })
+        .unwrap();
+    let url = dashboard.url().to_string();
+
+    let (status, body) = request(&url, "GET", "/api/wiring");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"count\":1"), "{body}");
+    assert!(body.contains("\"owner\":\"greeter\""), "{body}");
+    assert!(
+        body.contains("\"candidates\":[\"inMemory\",\"redis\"]"),
+        "{body}"
+    );
+    assert!(body.contains("\"selected\":[\"inMemory\"]"), "{body}");
+    assert!(body.contains("\"reason\":\"primary candidate\""), "{body}");
+
+    let (status, body) = request(&url, "GET", "/api/beans");
+    assert_eq!(status, 200);
+    assert!(body.contains("\"site\":\"field `repository`\""), "{body}");
+
+    dashboard.stop();
+}
+
+#[test]
 fn dashboard_root_serves_single_page_app() {
     let definition = BeanDefinition::builder("thing")
         .factory(|_| Ok(Arc::new(1u8)))

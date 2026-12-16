@@ -543,6 +543,14 @@ fn __spring_definition_0() -> ::spring::BeanDefinition {
     let builder = builder.dependencies(["loggingAspect", "inMemoryGreetingRepository"]);
     let builder = builder.config_keys(["greeting.prefix", "greeting.punctuation"]);
     let builder = builder.aspects(["loggingAspect"]);
+    let builder = builder.wiring(vec![::spring::WiringInfo {
+        owner: "greetingService".to_string(),
+        site: "field `repository`".to_string(),
+        requested: "trait `GreetingRepository`".to_string(),
+        candidates: vec!["inMemoryGreetingRepository".to_string()],
+        selected: vec!["inMemoryGreetingRepository".to_string()],
+        reason: "only candidate".to_string(),
+    }]);
     let builder = builder.destroy(__spring_destroy_0);
     builder.factory(__spring_factory_0).build()
 }
@@ -558,6 +566,14 @@ fn __spring_definition_1() -> ::spring::BeanDefinition {
         .type_id(std::any::TypeId::of::<crate::beans::GreetingAnnouncer>())
         .source("src/beans.rs", 46u32);
     let builder = builder.dependencies(["inMemoryGreetingRepository"]);
+    let builder = builder.wiring(vec![::spring::WiringInfo {
+        owner: "greetingAnnouncer".to_string(),
+        site: "parameter 1 of `new`".to_string(),
+        requested: "trait `GreetingRepository`".to_string(),
+        candidates: vec!["inMemoryGreetingRepository".to_string()],
+        selected: vec!["inMemoryGreetingRepository".to_string()],
+        reason: "only candidate".to_string(),
+    }]);
     builder.factory(__spring_factory_1).build()
 }
 fn __spring_definition_2() -> ::spring::BeanDefinition {
@@ -628,6 +644,14 @@ fn __spring_definition_5() -> ::spring::BeanDefinition {
             order: 10i32,
         },
     ]);
+    let builder = builder.wiring(vec![::spring::WiringInfo {
+        owner: "loggingAspect".to_string(),
+        site: "field `audit`".to_string(),
+        requested: "type `AuditLog`".to_string(),
+        candidates: vec!["auditLog".to_string()],
+        selected: vec!["auditLog".to_string()],
+        reason: "only candidate".to_string(),
+    }]);
     builder.factory(__spring_factory_5).build()
 }
 fn __spring_definition_6() -> ::spring::BeanDefinition {
@@ -709,6 +733,22 @@ fn __spring_definition_11() -> ::spring::BeanDefinition {
         .type_id(std::any::TypeId::of::<crate::beans::GreetingPipeline>())
         .source("src/beans.rs", 208u32);
     let builder = builder.dependencies(["trimFilter", "counterFilter", "markFilter"]);
+    let builder = builder.wiring(vec![::spring::WiringInfo {
+        owner: "greetingPipeline".to_string(),
+        site: "field `filters`".to_string(),
+        requested: "Vec<trait `GreetingFilter`>".to_string(),
+        candidates: vec![
+            "counterFilter".to_string(),
+            "markFilter".to_string(),
+            "trimFilter".to_string(),
+        ],
+        selected: vec![
+            "trimFilter".to_string(),
+            "counterFilter".to_string(),
+            "markFilter".to_string(),
+        ],
+        reason: "explicit order tag".to_string(),
+    }]);
     builder.factory(__spring_factory_11).build()
 }
 fn __spring_definition_12() -> ::spring::BeanDefinition {
@@ -751,6 +791,24 @@ fn __spring_definition_14() -> ::spring::BeanDefinition {
         .type_id(std::any::TypeId::of::<crate::beans::PoolReporter>())
         .source("src/beans.rs", 272u32);
     let builder = builder.dependencies(["connectionPool", "auditSink"]);
+    let builder = builder.wiring(vec![
+        ::spring::WiringInfo {
+            owner: "poolReporter".to_string(),
+            site: "field `pool`".to_string(),
+            requested: "type `ConnectionPool`".to_string(),
+            candidates: vec!["connectionPool".to_string()],
+            selected: vec!["connectionPool".to_string()],
+            reason: "only candidate".to_string(),
+        },
+        ::spring::WiringInfo {
+            owner: "poolReporter".to_string(),
+            site: "field `sink`".to_string(),
+            requested: "type `AuditSink`".to_string(),
+            candidates: vec!["auditSink".to_string()],
+            selected: vec!["auditSink".to_string()],
+            reason: "explicit bean name".to_string(),
+        },
+    ]);
     builder.factory(__spring_factory_14).build()
 }
 fn __spring_definition_15() -> ::spring::BeanDefinition {
@@ -792,6 +850,14 @@ fn __spring_definition_17() -> ::spring::BeanDefinition {
         .order(17i32)
         .type_id(std::any::TypeId::of::<crate::beans::LazyKnight>())
         .source("src/beans.rs", 309u32);
+    let builder = builder.wiring(vec![::spring::WiringInfo {
+        owner: "lazyKnight".to_string(),
+        site: "field `peer`".to_string(),
+        requested: "trait `RoundTable` (lazy)".to_string(),
+        candidates: vec!["lazySquire".to_string()],
+        selected: vec!["lazySquire".to_string()],
+        reason: "lazy edge, filled after refresh".to_string(),
+    }]);
     builder.factory(__spring_factory_17).build()
 }
 fn __spring_definition_18() -> ::spring::BeanDefinition {
@@ -805,6 +871,14 @@ fn __spring_definition_18() -> ::spring::BeanDefinition {
         .order(18i32)
         .type_id(std::any::TypeId::of::<crate::beans::LazySquire>())
         .source("src/beans.rs", 323u32);
+    let builder = builder.wiring(vec![::spring::WiringInfo {
+        owner: "lazySquire".to_string(),
+        site: "field `peer`".to_string(),
+        requested: "trait `RoundTable` (lazy)".to_string(),
+        candidates: vec!["lazyKnight".to_string()],
+        selected: vec!["lazyKnight".to_string()],
+        reason: "lazy edge, filled after refresh".to_string(),
+    }]);
     builder.factory(__spring_factory_18).build()
 }
 fn __spring_definition_19() -> ::spring::BeanDefinition {
@@ -818,6 +892,24 @@ fn __spring_definition_19() -> ::spring::BeanDefinition {
         .order(19i32)
         .type_id(std::any::TypeId::of::<crate::beans::LazyWiringCheck>())
         .source("src/beans.rs", 339u32);
+    let builder = builder.wiring(vec![
+        ::spring::WiringInfo {
+            owner: "lazyWiringCheck".to_string(),
+            site: "field `knight`".to_string(),
+            requested: "trait `RoundTable` (lazy)".to_string(),
+            candidates: vec!["lazyKnight".to_string()],
+            selected: vec!["lazyKnight".to_string()],
+            reason: "lazy edge, filled after refresh".to_string(),
+        },
+        ::spring::WiringInfo {
+            owner: "lazyWiringCheck".to_string(),
+            site: "field `squire`".to_string(),
+            requested: "trait `RoundTable` (lazy)".to_string(),
+            candidates: vec!["lazySquire".to_string()],
+            selected: vec!["lazySquire".to_string()],
+            reason: "lazy edge, filled after refresh".to_string(),
+        },
+    ]);
     let builder = builder.runner(__spring_runner_19);
     builder.factory(__spring_factory_19).build()
 }

@@ -1,6 +1,7 @@
 use std::fs;
+use std::sync::Arc;
 
-use spring_core::{Config, SpringApplication};
+use spring_core::{BeanDefinition, BeanInstance, Config, SpringApplication};
 
 #[test]
 fn cli_arguments_override_files_and_env() {
@@ -134,3 +135,136 @@ fn application_properties_stay_below_files() {
         "0.0.0.0"
     );
 }
+
+#[test]
+fn profiles_active_in_config_drives_profile_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::write(
+        dir.join("app.toml"),
+        "spring.profiles.active = \"dev\"\n[server]\nname = \"base\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("app-dev.toml"), "[server]\nname = \"dev\"\n").unwrap();
+
+    let container = SpringApplication::builder()
+        .disable_dashboard()
+        .config_dir(dir)
+        .build()
+        .unwrap();
+
+    assert_eq!(
+        container.config().get::<String>("server.name").unwrap(),
+        "dev"
+    );
+}
+
+#[test]
+fn profiles_active_from_imported_file_drives_profile_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::write(
+        dir.join("app.toml"),
+        "spring.config.import = [\"env.toml\"]\n[server]\nname = \"base\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("env.toml"), "spring.profiles.active = \"prod\"\n").unwrap();
+    fs::write(dir.join("app-prod.toml"), "[server]\nname = \"prod\"\n").unwrap();
+
+    let container = SpringApplication::builder()
+        .disable_dashboard()
+        .config_dir(dir)
+        .build()
+        .unwrap();
+
+    assert_eq!(
+        container.config().get::<String>("server.name").unwrap(),
+        "prod"
+    );
+}
+
+#[test]
+fn builder_profiles_take_priority_over_declared_ones() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::write(
+        dir.join("app.toml"),
+        "spring.profiles.active = \"local\"\n[server]\nname = \"base\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("app-local.toml"), "[server]\nname = \"local\"\n").unwrap();
+    fs::write(dir.join("app-dev.toml"), "[server]\nname = \"dev\"\n").unwrap();
+
+    // `dev` is declared by the builder, `local` comes from the file and is
+    // appended; both files load, later profiles win.
+    let container = SpringApplication::builder()
+        .disable_dashboard()
+        .config_dir(dir)
+        .profile("dev")
+        .build()
+        .unwrap();
+
+    assert_eq!(
+        container.config().get::<String>("server.name").unwrap(),
+        "local"
+    );
+}
+
+#[test]
+fn declared_profile_activates_conditional_beans() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::write(dir.join("app.toml"), "spring.profiles.active = \"dev\"\n").unwrap();
+
+    let definition = BeanDefinition::builder("profileOnly")
+        .type_name("ProfileOnly")
+        .when(spring_core::on_profile(["dev"]))
+        .factory(|_container| Ok(Arc::new(ProfileOnly) as BeanInstance))
+        .build();
+
+    let container = SpringApplication::builder()
+        .disable_dashboard()
+        .config_dir(dir)
+        .definitions(vec![definition])
+        .build()
+        .unwrap();
+    container.refresh().unwrap();
+
+    assert!(container.get("profileOnly").is_ok());
+}
+
+#[test]
+fn builder_profile_activates_conditional_beans_despite_file_declaration() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::write(dir.join("app.toml"), "spring.profiles.active = \"local\"\n").unwrap();
+
+    let definition = BeanDefinition::builder("devOnly")
+        .type_name("DevOnly")
+        .when(spring_core::on_profile(["dev"]))
+        .factory(|_container| Ok(Arc::new(ProfileOnly) as BeanInstance))
+        .build();
+
+    // The builder's explicit profile wins over the file's declaration, so
+    // both the profile file set and `on_profile` conditions follow `dev`.
+    // The file-declared profile stays appended as an additional one.
+    let container = SpringApplication::builder()
+        .disable_dashboard()
+        .config_dir(dir)
+        .profile("dev")
+        .definitions(vec![definition])
+        .build()
+        .unwrap();
+    container.refresh().unwrap();
+
+    assert_eq!(
+        container
+            .config()
+            .get::<String>("spring.profiles.active")
+            .unwrap(),
+        "dev,local"
+    );
+    assert!(container.get("devOnly").is_ok());
+}
+
+struct ProfileOnly;

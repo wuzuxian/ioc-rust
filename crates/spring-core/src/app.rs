@@ -334,8 +334,17 @@ impl SpringApplication {
     }
 
     /// Builds configuration with the documented precedence, lowest first:
-    /// `property()` defaults, convention/file layer, `spring.config.import`,
-    /// `SPRING_*` environment variables, then `-Dkey=value` command line args.
+    /// `property()` defaults, convention/file layer, profile overlays,
+    /// `spring.config.import`, `SPRING_*` environment variables, then
+    /// `-Dkey=value` command line args.
+    ///
+    /// Loading runs in two passes: the first reads the base layer only so a
+    /// `spring.profiles.active` key declared in configuration can drive which
+    /// profile files are merged in the second pass. Builder profiles keep
+    /// priority; declared profiles are appended when missing. Only profiles
+    /// from the configuration layers drive profile files — the final
+    /// `SPRING_*`/CLI layer is applied afterwards and never retroactively
+    /// loads profile files.
     fn load_config(&self) -> SpringResult<Config> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let bootstrap = Config::empty()
@@ -347,6 +356,38 @@ impl SpringApplication {
             .flatten()
             .map(PathBuf::from);
 
+        let (mut base, base_dir) = self.load_file_layer(&configured_dir, &[])?;
+        base.apply_imports(&base_dir)?;
+        let mut profiles = self.profiles.clone();
+        for profile in declared_profiles(&base) {
+            if !profiles.contains(&profile) {
+                profiles.push(profile);
+            }
+        }
+
+        let (mut config, base_dir) = self.load_file_layer(&configured_dir, &profiles)?;
+        config.apply_imports(&base_dir)?;
+        // Reflect the merged set back so `on_profile` conditions see builder
+        // and configuration declared profiles alike. The env/CLI layer below
+        // can still override the key for condition evaluation (documented
+        // boundary: that override never retroactively loads profile files).
+        if !profiles.is_empty() {
+            config.set(
+                "spring.profiles.active",
+                serde_json::Value::String(profiles.join(",")),
+            );
+        }
+        Ok(config.with_env("SPRING_").with_cli_args(args))
+    }
+
+    /// Loads the `property()` defaults plus the file layer for `profiles`
+    /// (base file, `{base}-{profile}` siblings, config dir). Imports,
+    /// environment variables and CLI args are layered on top by the caller.
+    fn load_file_layer(
+        &self,
+        configured_dir: &Option<PathBuf>,
+        profiles: &[String],
+    ) -> SpringResult<(Config, PathBuf)> {
         let mut config = Config::empty();
         for (key, value) in &self.properties {
             config.set_default_str(key, value);
@@ -364,7 +405,7 @@ impl SpringApplication {
                         message: format!("configuration file `{}` does not exist", path.display()),
                     });
                 }
-                for profile in &self.profiles {
+                for profile in profiles {
                     let sibling = Config::path_for_profile(path, profile);
                     if sibling.exists() {
                         config.merge_file(&sibling)?;
@@ -373,26 +414,26 @@ impl SpringApplication {
                 path.parent().map(Path::to_path_buf).unwrap_or_default()
             }
             ConfigSource::Dir(dir) => {
-                config.merge_config(Config::load_dir(dir, "app", &self.profiles)?);
+                config.merge_config(Config::load_dir(dir, "app", profiles)?);
                 dir.clone()
             }
             ConfigSource::Convention => {
-                let dir = configured_dir.or_else(|| {
+                let dir = configured_dir.clone().or_else(|| {
                     let default = PathBuf::from("conf");
                     default.is_dir().then_some(default)
                 });
                 match dir {
                     Some(dir) => {
-                        config.merge_config(Config::load_dir(&dir, "app", &self.profiles)?);
+                        config.merge_config(Config::load_dir(&dir, "app", profiles)?);
                         dir
                     }
                     None => {
-                        for extension in ["toml", "json", "properties"] {
+                        for extension in crate::config::supported_extensions() {
                             let path = PathBuf::from(format!("application.{extension}"));
                             if path.exists() {
                                 config.merge_file(&path)?;
                             }
-                            for profile in &self.profiles {
+                            for profile in profiles {
                                 let sibling = Config::path_for_profile(&path, profile);
                                 if sibling.exists() {
                                     config.merge_file(&sibling)?;
@@ -404,9 +445,7 @@ impl SpringApplication {
                 }
             }
         };
-
-        config.apply_imports(&base_dir)?;
-        Ok(config.with_env("SPRING_").with_cli_args(args))
+        Ok((config, base_dir))
     }
 
     fn resolve_dashboard_options(&self, config: &Config) -> SpringResult<Option<DashboardOptions>> {
@@ -431,6 +470,29 @@ impl SpringApplication {
             }
         }
     }
+}
+
+/// Reads `spring.profiles.active` from a configuration tree: either a
+/// comma-separated string or a list of profile names. Empty entries are
+/// dropped so a stray `spring.profiles.active = ""` stays a no-op.
+fn declared_profiles(config: &Config) -> Vec<String> {
+    let raw = match config.lookup("spring.profiles.active") {
+        Some(serde_json::Value::String(raw)) => raw.clone(),
+        Some(serde_json::Value::Array(items)) => {
+            return items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .flat_map(|item| item.split(','))
+                .map(|profile| profile.trim().to_string())
+                .filter(|profile| !profile.is_empty())
+                .collect();
+        }
+        _ => return Vec::new(),
+    };
+    raw.split(',')
+        .map(|profile| profile.trim().to_string())
+        .filter(|profile| !profile.is_empty())
+        .collect()
 }
 
 /// Prepends the built-in definitions, then applies overrides by bean name.

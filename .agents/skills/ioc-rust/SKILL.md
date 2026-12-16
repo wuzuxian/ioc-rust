@@ -113,8 +113,9 @@ impl InfraConfig {
 
 优先级（低 → 高）：`property()` < 基础文件 < Profile 文件 < `spring.config.import` < `SPRING_*` 环境变量 < `-Dkey=value`。
 
-- 默认读 `./conf/app.*`，不存在时回退 `./application.*`；支持 `.toml` / `.json` / `.properties`。
+- 默认读 `./conf/app.*`，不存在时回退 `./application.*`；支持 `.toml` / `.json` / `.properties`，`.yaml` / `.yml` 需开启 `spring` 的 `yaml` feature（默认关，未开启时报指引错误而非静默跳过）。
 - `SpringApplication::builder().config_dir(dir).profiles(["dev", "local"]).property("k", "v").banner("...")`。
+- profile 也可由配置声明驱动：基础文件或 import 文件里的 `spring.profiles.active`（逗号分隔）与 builder profiles 合并（builder 优先、缺失追加），共同驱动 `app-{profile}.*` 加载与 `#[conditional(profile = ...)]`；env 层的 `SPRING_SPRING__PROFILES__ACTIVE` 只影响条件求值，不回溯加载 profile 文件。
 - 环境变量：`SPRING_` 前缀 + 大写，`__` 表示层级分隔。**配置键本身以 `spring.` 开头时是双前缀**：`spring.dashboard.port` → `SPRING_SPRING__DASHBOARD__PORT`。
 - `spring.app.config.dir` 改写配置目录；`spring.config.import` 一层导入。
 - 读取：`ctx.config().get::<T>("k")` / `get_optional` / `get_or` / `bind::<T>("prefix")`。
@@ -175,8 +176,8 @@ cargo spring generate --manifest-path examples/hello-spring/Cargo.toml --report 
 
 ## 已知限制
 
-- 循环依赖：生成期报错，不支持 `Lazy<T>` 打破（计划中的 backlog）。
+- 循环依赖：构造期真环生成期报 `E0230`；`Lazy<T>` 注入边不进创建图，全 lazy 环由 refresh 末尾的填充步骤解开。
 - AOP 仅限本地 trait 的同步方法（async 通知 `E0030`、含 async 方法的 trait `W0004`）；`#[bean]` 产出的 Bean 不参与代理。
 - 异步：所有 async 逻辑跑在同一个共享 runtime 上；`#[bean]` 方法返回 trait object 仍不允许（`E0411`），async Server/Runner 需以 stereotype 结构体实现；`AsyncMiddleware`（异步中间件链）暂缺，同步中间件包 async handler 时走 `spawn_blocking` 桥。
 - 条件没有 `expr:` 表达式引擎，用 `#[conditional]` 内置条件或 `FnCondition`。
-- 配置不支持 YAML（需额外依赖）；日志仅有 EventBus，未接 `tracing`。
+- YAML 配置需 `spring` 的 `yaml` feature（默认关）；日志可接 `tracing`（`tracing` feature 门控，EventBus 事件镜像并透传 wiring 字段）；装配决策已进运行时（`/api/wiring`、`BeanEvent.owner/candidates/selected`）。

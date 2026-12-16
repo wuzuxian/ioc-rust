@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use spring_core::lifecycle::{AppContext, ReadySignal, Runner, Server};
-use spring_core::{BeanDefinition, Container, SpringApplication, SpringError, SpringResult};
+use spring_core::{
+    BeanDefinition, Config, Container, SpringApplication, SpringError, SpringResult, WiringInfo,
+};
 
 fn record(log: &Arc<Mutex<Vec<String>>>, entry: impl Into<String>) {
     log.lock().unwrap().push(entry.into());
@@ -703,4 +705,37 @@ fn lazy_cycle_wires_after_refresh() {
     assert!(Arc::ptr_eq(&peer_of_a, &b));
 
     app.shutdown();
+}
+
+#[test]
+fn created_events_carry_structured_wiring_fields() {
+    let definition = BeanDefinition::builder("greeter")
+        .type_name("Greeter")
+        .wiring(vec![WiringInfo {
+            owner: "greeter".to_string(),
+            site: "field `repository`".to_string(),
+            requested: "trait `GreetingRepository`".to_string(),
+            candidates: vec!["alpha".to_string(), "beta".to_string()],
+            selected: vec!["beta".to_string()],
+            reason: "primary candidate".to_string(),
+        }])
+        .factory(|_| Ok(Arc::new(String::from("hi")) as Arc<dyn std::any::Any + Send + Sync>))
+        .build();
+    let container = Container::new(Config::empty(), vec![definition]).unwrap();
+    container.refresh().unwrap();
+
+    let created = container
+        .events()
+        .tail(200)
+        .into_iter()
+        .find(|event| event.kind == "created" && event.bean.as_deref() == Some("greeter"))
+        .expect("created event should be recorded");
+    assert_eq!(created.owner.as_deref(), Some("greeter"));
+    assert_eq!(
+        created.candidates,
+        vec!["alpha".to_string(), "beta".to_string()]
+    );
+    assert_eq!(created.selected, vec!["beta".to_string()]);
+
+    container.close();
 }

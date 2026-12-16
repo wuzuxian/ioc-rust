@@ -466,7 +466,7 @@ cargo spring dev      [--manifest-path <Cargo.toml>] [--src <dir>] [--module <na
 
 ## 配置
 
-默认优先读取 `./conf/app.*`，目录不存在时回退到 `./application.*`；支持 `.toml`、`.json`、`.properties` 三种格式：
+默认优先读取 `./conf/app.*`，目录不存在时回退到 `./application.*`；支持 `.toml`、`.json`、`.properties` 三种格式，`.yaml` / `.yml` 需要启用 `spring` 的 `yaml` feature（见下）：
 
 ```toml
 [spring.application]
@@ -490,6 +490,21 @@ name = "Rustacean"
 4. `spring.config.import` 引入的文件（一层，与声明它的文件同优先级）
 5. `SPRING_*` 环境变量
 6. `-Dkey=value` 命令行参数（`-Ddebug` 等价于 `true`）
+
+激活 profile 有两个来源，合并后一起生效（builder 传入的在前，配置声明的追加在后）：
+
+- builder 的 `profile()` / `profiles()`；
+- 配置层声明的 `spring.profiles.active`（逗号分隔，写在基础文件或 `spring.config.import` 引入的文件里）。
+
+两者都会驱动 `app-{profile}.*` profile 文件加载与 `#[conditional(profile = "...")]` 条件。边界：`SPRING_SPRING__PROFILES__ACTIVE` 环境变量在最后的应用层生效，可以覆盖条件求值，但**不会**回头加载 profile 文件——只有配置层声明的 profile 才驱动 profile 文件。
+
+**YAML 配置**（feature 门控）：在 `spring` 上启用 `yaml` feature 后，`app.yaml` / `app.yml` 及其 profile 变体会被识别并参与上面的分层覆盖：
+
+```toml
+spring = { features = ["yaml", "tracing"] }
+```
+
+未启用时遇到 YAML 文件会报带指引的错误（提示开启 `yaml` feature），而不是静默跳过；默认构建不引入任何 YAML 依赖。
 
 `spring.app.config.dir` 可以改写配置目录；它本身需要由环境变量、命令行或 `config_dir()` 提供：
 

@@ -196,6 +196,7 @@ pub fn generate(options: &GeneratorOptions) -> GenerationOutcome {
             &resolved.model,
             &options.module_name,
             options.package_name.as_deref(),
+            &resolved.decisions,
         ))
     } else {
         None

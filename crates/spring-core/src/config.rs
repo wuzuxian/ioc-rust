@@ -95,14 +95,14 @@ impl Config {
     pub fn load_dir(dir: impl AsRef<Path>, base: &str, profiles: &[String]) -> SpringResult<Self> {
         let dir = dir.as_ref();
         let mut config = Self::empty();
-        for extension in SUPPORTED_EXTENSIONS {
+        for extension in supported_extensions() {
             let path = dir.join(format!("{base}.{extension}"));
             if path.exists() {
                 config.merge_file(&path)?;
             }
         }
         for profile in profiles {
-            for extension in SUPPORTED_EXTENSIONS {
+            for extension in supported_extensions() {
                 let path = dir.join(format!("{base}-{profile}.{extension}"));
                 if path.exists() {
                     config.merge_file(&path)?;
@@ -360,7 +360,19 @@ impl Config {
     }
 }
 
-const SUPPORTED_EXTENSIONS: &[&str] = &["toml", "json", "properties"];
+/// Extension list used by `load_dir` and the `./application.*` convention
+/// fallback. YAML entries only appear when the `yaml` feature is enabled, so
+/// the default build never probes YAML files.
+pub(crate) fn supported_extensions() -> &'static [&'static str] {
+    #[cfg(feature = "yaml")]
+    {
+        &["toml", "json", "properties", "yaml", "yml"]
+    }
+    #[cfg(not(feature = "yaml"))]
+    {
+        &["toml", "json", "properties"]
+    }
+}
 
 fn read_config_file(path: &Path) -> SpringResult<Value> {
     let text = fs::read_to_string(path).map_err(|err| SpringError::Io {
@@ -374,11 +386,32 @@ fn read_config_file(path: &Path) -> SpringResult<Value> {
     let parsed = match extension.as_str() {
         "json" => serde_json::from_str::<Value>(&text).map_err(|err| err.to_string()),
         "properties" | "props" | "conf" | "ini" => properties_to_json(&text),
+        "yaml" | "yml" => yaml_to_json(path, &text),
         _ => toml_to_json(&text),
     };
     parsed.map_err(|message| SpringError::ConfigParse {
         message: format!("{}: {message}", path.display()),
     })
+}
+
+/// Parses a YAML file into the JSON tree. Without the `yaml` feature this is
+/// a guiding error rather than a silent skip, so a stray `application.yaml`
+/// never hides the actual configuration.
+fn yaml_to_json(path: &Path, text: &str) -> Result<Value, String> {
+    #[cfg(feature = "yaml")]
+    {
+        let _ = path;
+        serde_yaml::from_str::<Value>(text).map_err(|err| err.to_string())
+    }
+    #[cfg(not(feature = "yaml"))]
+    {
+        let _ = text;
+        Err(format!(
+            "YAML support requires the `spring` `yaml` feature (enable it with `spring = {{ features = [\"yaml\"] }}`); \
+             ignoring `{}` is unsafe, so it is rejected",
+            path.display()
+        ))
+    }
 }
 
 /// Minimal `key = value` parser: dotted keys build nested objects, scalars are
@@ -589,6 +622,56 @@ mod tests {
         let config = Config::empty().with_env("SPRING_");
         temp_env::remove_var("SPRING_TEST__GREETING__PREFIX");
         assert_eq!(config.get::<String>("test.greeting.prefix").unwrap(), "Hi");
+    }
+
+    #[cfg(feature = "yaml")]
+    #[test]
+    fn yaml_layered_profile_override() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("app.yaml"),
+            "app:\n  name: base\n  port: 8080\ndb:\n  url: postgres://localhost/app\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("app-dev.yaml"), "app:\n  name: dev\n").unwrap();
+
+        let profiles = vec!["dev".to_string()];
+        let config = Config::load_dir(dir.path(), "app", &profiles).unwrap();
+        assert_eq!(config.get::<String>("app.name").unwrap(), "dev");
+        assert_eq!(config.get::<u16>("app.port").unwrap(), 8080);
+        assert_eq!(
+            config.get::<String>("db.url").unwrap(),
+            "postgres://localhost/app"
+        );
+        assert!(config
+            .sources()
+            .iter()
+            .all(|source| source.ends_with(".yaml")));
+    }
+
+    #[cfg(feature = "yaml")]
+    #[test]
+    fn yaml_yml_extension_both_recognized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("application.yml");
+        fs::write(&path, "server:\n  port: 9000\n").unwrap();
+        let config = Config::load_file(&path).unwrap();
+        assert_eq!(config.get::<u16>("server.port").unwrap(), 9000);
+    }
+
+    #[cfg(not(feature = "yaml"))]
+    #[test]
+    fn yaml_without_feature_is_guiding_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.yaml");
+        fs::write(&path, "app:\n  name: base\n").unwrap();
+        let error = Config::load_file(&path).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("YAML support requires"),
+            "message was: {message}"
+        );
+        assert!(message.contains("yaml"), "message was: {message}");
     }
 
     // Small local helper so tests do not need the temp_env crate.

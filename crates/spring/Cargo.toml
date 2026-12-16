@@ -11,5 +11,6 @@ spring-core = { path = "../spring-core" }
 spring-macros = { path = "../spring-macros" }
 
 [features]
-# Pass-through to `spring-core/tracing`; see that crate's docs.
+# Pass-throughs to `spring-core` features; see that crate's docs.
 tracing = ["spring-core/tracing"]
+yaml = ["spring-core/yaml"]

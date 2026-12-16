@@ -408,6 +408,47 @@ fn render_definition(
         })
         .collect();
 
+    // Injection decisions for this bean, straight from the resolver's table:
+    // the runtime dashboard can then answer "why was this wired" without
+    // replaying the report.
+    let wiring_metadata: Vec<TokenStream> = resolved
+        .decisions
+        .iter()
+        .filter(|decision| decision.owner == bean.name.as_str())
+        .map(|decision| {
+            let owner = LitStr::new(&decision.owner, Span::call_site());
+            let site = LitStr::new(&decision.site, Span::call_site());
+            let requested = LitStr::new(&decision.requested, Span::call_site());
+            let reason = LitStr::new(&decision.reason, Span::call_site());
+            let candidates: Vec<TokenStream> = decision
+                .candidates
+                .iter()
+                .map(|name| {
+                    let name = LitStr::new(name, Span::call_site());
+                    quote!(#name.to_string())
+                })
+                .collect();
+            let selected: Vec<TokenStream> = decision
+                .selected
+                .iter()
+                .map(|name| {
+                    let name = LitStr::new(name, Span::call_site());
+                    quote!(#name.to_string())
+                })
+                .collect();
+            quote! {
+                ::spring::WiringInfo {
+                    owner: #owner.to_string(),
+                    site: #site.to_string(),
+                    requested: #requested.to_string(),
+                    candidates: vec![#(#candidates),*],
+                    selected: vec![#(#selected),*],
+                    reason: #reason.to_string(),
+                }
+            }
+        })
+        .collect();
+
     let mut steps = Vec::new();
     if !dependencies.is_empty() {
         steps.push(quote! {
@@ -427,6 +468,11 @@ fn render_definition(
     if !advice_metadata.is_empty() {
         steps.push(quote! {
             let builder = builder.advices(vec![#(#advice_metadata),*]);
+        });
+    }
+    if !wiring_metadata.is_empty() {
+        steps.push(quote! {
+            let builder = builder.wiring(vec![#(#wiring_metadata),*]);
         });
     }
     if let Some(destroy_ident) = hooks.destroy {

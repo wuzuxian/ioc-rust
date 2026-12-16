@@ -19,7 +19,7 @@ pub mod testing;
 
 pub use app::{SpringApplication, StartedApplication};
 pub use async_rt::BoxFuture;
-pub use bean::{AdviceInfo, BeanDefinition, BeanInstance, BeanRole, Scope};
+pub use bean::{AdviceInfo, BeanDefinition, BeanInstance, BeanRole, Scope, WiringInfo};
 pub use condition::{
     all, any, not, on_bean, on_missing_bean, on_profile, on_property, on_single_bean, when,
     BeanCondition, Condition, ConditionContext, FnCondition, ProfileCondition, PropertyCondition,
@@ -40,7 +40,7 @@ pub use testing::TestContext;
 pub mod prelude {
     pub use crate::aop::{Advice, AdviceChain, AdviceKind, JoinPoint, ProceedingJoinPoint};
     pub use crate::async_rt::BoxFuture;
-    pub use crate::bean::{AdviceInfo, BeanDefinition, BeanRole, Scope};
+    pub use crate::bean::{AdviceInfo, BeanDefinition, BeanRole, Scope, WiringInfo};
     pub use crate::condition::{
         all, any, not, on_bean, on_missing_bean, on_profile, on_property, on_single_bean, when,
         Condition, ConditionContext,

@@ -67,7 +67,45 @@
       "source": "src/beans.rs:97:12",
       "struct_name": "UserController",
       "traits": [],
-      "type_path": "beans::UserController"
+      "type_path": "beans::UserController",
+      "wiring": [
+        {
+          "candidates": [
+            "inMemoryUserRepo"
+          ],
+          "owner": "userController",
+          "reason": "only candidate",
+          "requested": "trait `UserRepo`",
+          "selected": [
+            "inMemoryUserRepo"
+          ],
+          "site": "field `repo`"
+        },
+        {
+          "candidates": [
+            "slowAsyncUserRepo"
+          ],
+          "owner": "userController",
+          "reason": "only candidate",
+          "requested": "trait `AsyncUserRepo`",
+          "selected": [
+            "slowAsyncUserRepo"
+          ],
+          "site": "field `async_repo`"
+        },
+        {
+          "candidates": [
+            "remoteClient"
+          ],
+          "owner": "userController",
+          "reason": "only candidate",
+          "requested": "type `RemoteClient`",
+          "selected": [
+            "remoteClient"
+          ],
+          "site": "field `remote`"
+        }
+      ]
     },
     {
       "accessor": "generated::get_auth_middleware",
@@ -193,7 +231,33 @@
       "source": "src/beans.rs:303:19",
       "struct_name": "AxumWebServer",
       "traits": [],
-      "type_path": "spring_web_axum::AxumWebServer"
+      "type_path": "spring_web_axum::AxumWebServer",
+      "wiring": [
+        {
+          "candidates": [
+            "webRoutes"
+          ],
+          "owner": "httpServer",
+          "reason": "only candidate",
+          "requested": "type `RouteTable`",
+          "selected": [
+            "webRoutes"
+          ],
+          "site": "parameter 1 of `http_server`"
+        },
+        {
+          "candidates": [
+            "demoErrorEncoder"
+          ],
+          "owner": "httpServer",
+          "reason": "only candidate",
+          "requested": "trait `ErrorEncoder` (optional)",
+          "selected": [
+            "demoErrorEncoder"
+          ],
+          "site": "parameter 2 of `http_server`"
+        }
+      ]
     },
     {
       "accessor": "generated::get_remote_client",

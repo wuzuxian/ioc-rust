@@ -27,7 +27,21 @@
           "proxy_supported": true
         }
       ],
-      "type_path": "beans::GreetingServiceImpl"
+      "type_path": "beans::GreetingServiceImpl",
+      "wiring": [
+        {
+          "candidates": [
+            "inMemoryGreetingRepository"
+          ],
+          "owner": "greetingService",
+          "reason": "only candidate",
+          "requested": "trait `GreetingRepository`",
+          "selected": [
+            "inMemoryGreetingRepository"
+          ],
+          "site": "field `repository`"
+        }
+      ]
     },
     {
       "accessor": "generated::get_greeting_announcer",
@@ -46,7 +60,21 @@
       "source": "src/beans.rs:46:12",
       "struct_name": "GreetingAnnouncer",
       "traits": [],
-      "type_path": "beans::GreetingAnnouncer"
+      "type_path": "beans::GreetingAnnouncer",
+      "wiring": [
+        {
+          "candidates": [
+            "inMemoryGreetingRepository"
+          ],
+          "owner": "greetingAnnouncer",
+          "reason": "only candidate",
+          "requested": "trait `GreetingRepository`",
+          "selected": [
+            "inMemoryGreetingRepository"
+          ],
+          "site": "parameter 1 of `new`"
+        }
+      ]
     },
     {
       "accessor": "generated::get_request_id",
@@ -122,7 +150,21 @@
       "source": "src/beans.rs:91:12",
       "struct_name": "LoggingAspect",
       "traits": [],
-      "type_path": "beans::LoggingAspect"
+      "type_path": "beans::LoggingAspect",
+      "wiring": [
+        {
+          "candidates": [
+            "auditLog"
+          ],
+          "owner": "loggingAspect",
+          "reason": "only candidate",
+          "requested": "type `AuditLog`",
+          "selected": [
+            "auditLog"
+          ],
+          "site": "field `audit`"
+        }
+      ]
     },
     {
       "accessor": "generated::get_startup_tasks",
@@ -246,7 +288,25 @@
       "source": "src/beans.rs:208:12",
       "struct_name": "GreetingPipeline",
       "traits": [],
-      "type_path": "beans::GreetingPipeline"
+      "type_path": "beans::GreetingPipeline",
+      "wiring": [
+        {
+          "candidates": [
+            "counterFilter",
+            "markFilter",
+            "trimFilter"
+          ],
+          "owner": "greetingPipeline",
+          "reason": "explicit order tag",
+          "requested": "Vec<trait `GreetingFilter`>",
+          "selected": [
+            "trimFilter",
+            "counterFilter",
+            "markFilter"
+          ],
+          "site": "field `filters`"
+        }
+      ]
     },
     {
       "accessor": "generated::get_retry_policy",
@@ -305,7 +365,33 @@
       "source": "src/beans.rs:272:12",
       "struct_name": "PoolReporter",
       "traits": [],
-      "type_path": "beans::PoolReporter"
+      "type_path": "beans::PoolReporter",
+      "wiring": [
+        {
+          "candidates": [
+            "connectionPool"
+          ],
+          "owner": "poolReporter",
+          "reason": "only candidate",
+          "requested": "type `ConnectionPool`",
+          "selected": [
+            "connectionPool"
+          ],
+          "site": "field `pool`"
+        },
+        {
+          "candidates": [
+            "auditSink"
+          ],
+          "owner": "poolReporter",
+          "reason": "explicit bean name",
+          "requested": "type `AuditSink`",
+          "selected": [
+            "auditSink"
+          ],
+          "site": "field `sink`"
+        }
+      ]
     },
     {
       "accessor": "generated::get_dev_banner",
@@ -362,7 +448,21 @@
           "proxy_supported": false
         }
       ],
-      "type_path": "beans::LazyKnight"
+      "type_path": "beans::LazyKnight",
+      "wiring": [
+        {
+          "candidates": [
+            "lazySquire"
+          ],
+          "owner": "lazyKnight",
+          "reason": "lazy edge, filled after refresh",
+          "requested": "trait `RoundTable` (lazy)",
+          "selected": [
+            "lazySquire"
+          ],
+          "site": "field `peer`"
+        }
+      ]
     },
     {
       "accessor": "generated::get_lazy_squire",
@@ -385,7 +485,21 @@
           "proxy_supported": false
         }
       ],
-      "type_path": "beans::LazySquire"
+      "type_path": "beans::LazySquire",
+      "wiring": [
+        {
+          "candidates": [
+            "lazyKnight"
+          ],
+          "owner": "lazySquire",
+          "reason": "lazy edge, filled after refresh",
+          "requested": "trait `RoundTable` (lazy)",
+          "selected": [
+            "lazyKnight"
+          ],
+          "site": "field `peer`"
+        }
+      ]
     },
     {
       "accessor": "generated::get_lazy_wiring_check",
@@ -402,7 +516,33 @@
       "source": "src/beans.rs:339:12",
       "struct_name": "LazyWiringCheck",
       "traits": [],
-      "type_path": "beans::LazyWiringCheck"
+      "type_path": "beans::LazyWiringCheck",
+      "wiring": [
+        {
+          "candidates": [
+            "lazyKnight"
+          ],
+          "owner": "lazyWiringCheck",
+          "reason": "lazy edge, filled after refresh",
+          "requested": "trait `RoundTable` (lazy)",
+          "selected": [
+            "lazyKnight"
+          ],
+          "site": "field `knight`"
+        },
+        {
+          "candidates": [
+            "lazySquire"
+          ],
+          "owner": "lazyWiringCheck",
+          "reason": "lazy edge, filled after refresh",
+          "requested": "trait `RoundTable` (lazy)",
+          "selected": [
+            "lazySquire"
+          ],
+          "site": "field `squire`"
+        }
+      ]
     },
     {
       "accessor": "generated::get_connection_pool",

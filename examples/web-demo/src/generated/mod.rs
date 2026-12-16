@@ -288,6 +288,32 @@ fn __spring_definition_2() -> ::spring::BeanDefinition {
         .type_id(std::any::TypeId::of::<crate::beans::UserController>())
         .source("src/beans.rs", 97u32);
     let builder = builder.dependencies(["inMemoryUserRepo", "slowAsyncUserRepo", "remoteClient"]);
+    let builder = builder.wiring(vec![
+        ::spring::WiringInfo {
+            owner: "userController".to_string(),
+            site: "field `repo`".to_string(),
+            requested: "trait `UserRepo`".to_string(),
+            candidates: vec!["inMemoryUserRepo".to_string()],
+            selected: vec!["inMemoryUserRepo".to_string()],
+            reason: "only candidate".to_string(),
+        },
+        ::spring::WiringInfo {
+            owner: "userController".to_string(),
+            site: "field `async_repo`".to_string(),
+            requested: "trait `AsyncUserRepo`".to_string(),
+            candidates: vec!["slowAsyncUserRepo".to_string()],
+            selected: vec!["slowAsyncUserRepo".to_string()],
+            reason: "only candidate".to_string(),
+        },
+        ::spring::WiringInfo {
+            owner: "userController".to_string(),
+            site: "field `remote`".to_string(),
+            requested: "type `RemoteClient`".to_string(),
+            candidates: vec!["remoteClient".to_string()],
+            selected: vec!["remoteClient".to_string()],
+            reason: "only candidate".to_string(),
+        },
+    ]);
     builder.factory(__spring_factory_2).build()
 }
 fn __spring_definition_3() -> ::spring::BeanDefinition {
@@ -385,6 +411,24 @@ fn __spring_definition_9() -> ::spring::BeanDefinition {
         .type_id(std::any::TypeId::of::<spring_web_axum::AxumWebServer>())
         .source("src/beans.rs", 303u32);
     let builder = builder.dependencies(["webRoutes", "demoErrorEncoder", "webConfig"]);
+    let builder = builder.wiring(vec![
+        ::spring::WiringInfo {
+            owner: "httpServer".to_string(),
+            site: "parameter 1 of `http_server`".to_string(),
+            requested: "type `RouteTable`".to_string(),
+            candidates: vec!["webRoutes".to_string()],
+            selected: vec!["webRoutes".to_string()],
+            reason: "only candidate".to_string(),
+        },
+        ::spring::WiringInfo {
+            owner: "httpServer".to_string(),
+            site: "parameter 2 of `http_server`".to_string(),
+            requested: "trait `ErrorEncoder` (optional)".to_string(),
+            candidates: vec!["demoErrorEncoder".to_string()],
+            selected: vec!["demoErrorEncoder".to_string()],
+            reason: "only candidate".to_string(),
+        },
+    ]);
     let builder = builder.server(__spring_server_9);
     let builder = builder.when_shared(::spring::any(vec![
         ::spring::not(::spring::when(::spring::on_property(

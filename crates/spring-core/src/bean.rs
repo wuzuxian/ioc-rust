@@ -59,6 +59,27 @@ pub struct AdviceInfo {
     pub order: i32,
 }
 
+/// Dashboard-facing record of one resolved injection point: same shape as the
+/// generator's `WiringDecision`, carried on the [`BeanDefinition`] so the
+/// runtime can answer "why was this bean wired this way" without replaying
+/// start-up. Emitted by `cargo spring generate`.
+#[derive(Clone, Debug, Serialize)]
+pub struct WiringInfo {
+    /// Bean that owns the injection site.
+    pub owner: String,
+    /// Field or constructor label, e.g. `repo` or `new.repo`.
+    pub site: String,
+    /// Requested type as written at the injection point.
+    pub requested: String,
+    /// Every candidate considered, sorted by name.
+    pub candidates: Vec<String>,
+    /// What was actually chosen (bean names, in order).
+    pub selected: Vec<String>,
+    /// Why `selected` won: `only candidate`, `primary candidate`,
+    /// `explicit bean name`, `explicit order tag`, `bean-name order`, …
+    pub reason: String,
+}
+
 pub type BeanInstance = Arc<dyn Any + Send + Sync>;
 pub type BeanFactory = Arc<dyn Fn(&Container) -> SpringResult<BeanInstance> + Send + Sync>;
 /// Calls the bean's `#[pre_destroy]` method on the instance published under its
@@ -82,6 +103,9 @@ pub struct BeanDefinition {
     pub config_keys: Vec<String>,
     pub aspects: Vec<String>,
     pub advices: Vec<AdviceInfo>,
+    /// Resolved injection decisions for this bean's sites, produced by the
+    /// generator and surfaced through the dashboard and `created` events.
+    pub wiring: Vec<WiringInfo>,
     pub source: String,
     pub order: i32,
     pub type_id: Option<TypeId>,
@@ -165,6 +189,7 @@ pub struct BeanDefinitionBuilder {
     config_keys: Vec<String>,
     aspects: Vec<String>,
     advices: Vec<AdviceInfo>,
+    wiring: Vec<WiringInfo>,
     source: String,
     order: i32,
     type_id: Option<TypeId>,
@@ -189,6 +214,7 @@ impl BeanDefinitionBuilder {
             config_keys: Vec::new(),
             aspects: Vec::new(),
             advices: Vec::new(),
+            wiring: Vec::new(),
             source: String::new(),
             order: 0,
             type_id: None,
@@ -259,6 +285,12 @@ impl BeanDefinitionBuilder {
 
     pub fn advices(mut self, advices: Vec<AdviceInfo>) -> Self {
         self.advices = advices;
+        self
+    }
+
+    /// Records the resolved injection decisions for this bean's sites.
+    pub fn wiring(mut self, wiring: Vec<WiringInfo>) -> Self {
+        self.wiring = wiring;
         self
     }
 
@@ -342,6 +374,7 @@ impl BeanDefinitionBuilder {
             config_keys: self.config_keys,
             aspects: self.aspects,
             advices: self.advices,
+            wiring: self.wiring,
             source: self.source,
             order: self.order,
             type_id: self.type_id,
