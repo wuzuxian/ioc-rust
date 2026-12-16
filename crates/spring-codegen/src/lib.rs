@@ -9,6 +9,7 @@ mod emit;
 mod imports;
 mod metadata;
 mod pointcut;
+mod report;
 mod resolve;
 
 use std::path::PathBuf;
@@ -77,6 +78,8 @@ pub struct GenerationOutcome {
     pub beans: Vec<BeanSummary>,
     pub aspects: Vec<AspectSummary>,
     pub imported: Vec<ImportSummary>,
+    /// Markdown wiring report, present when generation succeeds.
+    pub report: Option<String>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -180,6 +183,11 @@ pub fn generate(options: &GeneratorOptions) -> GenerationOutcome {
     } else {
         None
     };
+    let report = if success {
+        Some(report::render(&resolved))
+    } else {
+        None
+    };
     let metadata = if success {
         Some(metadata::render(
             &resolved.model,
@@ -196,6 +204,7 @@ pub fn generate(options: &GeneratorOptions) -> GenerationOutcome {
         beans,
         aspects,
         imported,
+        report,
         diagnostics,
     }
 }

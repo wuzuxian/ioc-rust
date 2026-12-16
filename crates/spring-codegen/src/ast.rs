@@ -153,6 +153,33 @@ pub enum ConditionSpec {
     Not(Box<ConditionSpec>),
 }
 
+impl ConditionSpec {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Property { key, value: None } => format!("property {key}"),
+            Self::Property {
+                key,
+                value: Some(value),
+            } => format!("property {key} = {value}"),
+            Self::Bean { target } => format!("bean {target}"),
+            Self::MissingBean { target } => format!("missing bean {target}"),
+            Self::SingleBean { target } => format!("single bean {target}"),
+            Self::Profile { profiles } => format!("profile in [{}]", profiles.join(", ")),
+            Self::All(conditions) => format!("all({})", describe_all(conditions)),
+            Self::Any(conditions) => format!("any({})", describe_all(conditions)),
+            Self::Not(inner) => format!("not({})", inner.describe()),
+        }
+    }
+}
+
+fn describe_all(conditions: &[ConditionSpec]) -> String {
+    conditions
+        .iter()
+        .map(ConditionSpec::describe)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A `#[bean]` factory method: the parent bean produces the child instance.
 #[derive(Clone, Debug)]
 pub struct FactoryMethod {

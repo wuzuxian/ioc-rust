@@ -43,6 +43,9 @@ enum CliCommand {
         /// Override the exported dependency metadata path (default beans.json next to output)
         #[arg(long)]
         metadata_output: Option<PathBuf>,
+        /// Also write a markdown wiring report to this path
+        #[arg(long)]
+        report: Option<PathBuf>,
         /// Disable discovery of metadata from Cargo dependencies
         #[arg(long)]
         no_auto_import: bool,
@@ -109,6 +112,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             output,
             module,
             metadata_output,
+            report,
             no_auto_import,
             imports,
         } => {
@@ -118,7 +122,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 options.output = output;
             }
             options.imports = discover_imports(&root, &imports, !no_auto_import)?;
-            generate_project(&root, &options, true, metadata_output.as_deref())
+            generate_project(
+                &root,
+                &options,
+                true,
+                metadata_output.as_deref(),
+                report.as_deref(),
+            )
         }
         CliCommand::Check {
             manifest_path,
@@ -129,7 +139,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let root = project_root(manifest_path.as_deref())?;
             let mut options = configure_options(&root, src, None);
             options.imports = discover_imports(&root, &imports, !no_auto_import)?;
-            generate_project(&root, &options, false, None)
+            generate_project(&root, &options, false, None, None)
         }
         CliCommand::Dev {
             manifest_path,
@@ -142,7 +152,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let root = project_root(manifest_path.as_deref())?;
             let mut options = configure_options(&root, src, module);
             options.imports = discover_imports(&root, &imports, !no_auto_import)?;
-            let code = generate_project(&root, &options, true, None)?;
+            let code = generate_project(&root, &options, true, None, None)?;
             if code != ExitCode::SUCCESS {
                 return Ok(code);
             }
@@ -166,6 +176,7 @@ fn generate_project(
     options: &GeneratorOptions,
     write: bool,
     metadata_output: Option<&Path>,
+    report_output: Option<&Path>,
 ) -> Result<ExitCode> {
     let outcome = spring_codegen::generate(options);
     print_outcome(&outcome, options);
@@ -225,6 +236,25 @@ fn generate_project(
             "{} {display} ({} bytes)",
             color("metadata:", "32"),
             metadata.len()
+        );
+    }
+
+    if let (Some(path), Some(report)) = (report_output, &outcome.report) {
+        let report_path = absolute_path(root, path);
+        if let Some(parent) = report_path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create report directory {}", parent.display()))?;
+        }
+        write_atomic(&report_path, report)?;
+        let display = report_path
+            .strip_prefix(root)
+            .unwrap_or(&report_path)
+            .display()
+            .to_string();
+        println!(
+            "{} {display} ({} bytes)",
+            color("report:", "32"),
+            report.len()
         );
     }
 
@@ -484,7 +514,7 @@ message = "Hello from Rust Spring"
     fs::write(root.join(".gitignore"), "/target\n")?;
 
     let options = configure_options(&root, None, None);
-    let code = generate_project(&root, &options, true, None)?;
+    let code = generate_project(&root, &options, true, None, None)?;
     println!("\nCreated {} at {}", color(name, "32;1"), root.display());
     println!("Next: cd {name} && cargo spring dev");
     Ok(code)

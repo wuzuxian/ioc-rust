@@ -1272,3 +1272,64 @@ pub struct Thing;
     let directory = project(source);
     assert_error(&outcome(&directory), "E0420");
 }
+
+#[test]
+fn wiring_report_lists_beans_and_decisions() {
+    let directory = project(AOP_SOURCE);
+    let outcome = outcome(&directory);
+    let report = outcome.report.expect("report should be generated");
+
+    assert!(report.starts_with("# Bean wiring report"), "{report}");
+    assert!(report.contains("| `greeter` |"), "{report}");
+    assert!(report.contains("## Injection decisions"), "{report}");
+    assert!(report.contains("field `repository`"), "{report}");
+    assert!(report.contains("only candidate"), "{report}");
+    assert!(report.contains("## Aspects"), "{report}");
+}
+
+#[test]
+fn wiring_report_explains_primary_selection() {
+    let source = r#"
+use spring::prelude::*;
+
+pub trait Store: Send + Sync {
+    fn name(&self) -> String;
+}
+
+#[service(name = "mainStore", primary)]
+pub struct MainStore;
+
+impl Store for MainStore {
+    fn name(&self) -> String {
+        "main".to_string()
+    }
+}
+
+#[service(name = "backupStore")]
+pub struct BackupStore;
+
+impl Store for BackupStore {
+    fn name(&self) -> String {
+        "backup".to_string()
+    }
+}
+
+#[service]
+pub struct Client {
+    #[inject]
+    pub(crate) store: Arc<dyn Store>,
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let report = outcome.report.expect("report should be generated");
+
+    let decision = report
+        .lines()
+        .find(|line| line.contains("field `store`"))
+        .expect("store decision should be recorded");
+    assert!(decision.contains("backupStore, mainStore"), "{decision}");
+    assert!(decision.contains("| mainStore |"), "{decision}");
+    assert!(decision.contains("primary candidate"), "{decision}");
+}

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use proc_macro2::TokenStream;
@@ -28,6 +29,7 @@ pub struct ResolvedModel {
     pub model: Model,
     pub advices: Vec<AdvicePlan>,
     pub imports: ImportedPackages,
+    pub decisions: Vec<WiringDecision>,
 }
 
 pub fn resolve(mut model: Model, imports: ImportedPackages) -> ResolvedModel {
@@ -36,13 +38,14 @@ pub fn resolve(mut model: Model, imports: ImportedPackages) -> ResolvedModel {
     validate_advices(&advices, &mut model.diagnostics);
     validate_lifecycle_beans(&mut model);
     validate_factory_methods(&mut model);
-    resolve_dependencies(&mut model, &imports);
+    let decisions = resolve_dependencies(&mut model, &imports);
     detect_cycles(&mut model);
     validate_accessor_names(&mut model);
     ResolvedModel {
         model,
         advices,
         imports,
+        decisions,
     }
 }
 
@@ -532,7 +535,7 @@ fn validate_advices(advices: &[AdvicePlan], diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
-fn resolve_dependencies(model: &mut Model, imports: &ImportedPackages) {
+fn resolve_dependencies(model: &mut Model, imports: &ImportedPackages) -> Vec<WiringDecision> {
     let mut diagnostics = Vec::new();
     let targets = build_targets(model, imports, &mut diagnostics);
 
@@ -559,6 +562,7 @@ fn resolve_dependencies(model: &mut Model, imports: &ImportedPackages) {
         by_struct: &by_struct,
         trait_impls: &trait_impls,
         imports,
+        decisions: RefCell::new(Vec::new()),
     };
 
     let mut resolutions = Vec::with_capacity(model.beans.len());
@@ -576,6 +580,8 @@ fn resolve_dependencies(model: &mut Model, imports: &ImportedPackages) {
             push_unique(&mut bean.config_keys, key);
         }
     }
+
+    resolver.decisions.into_inner()
 }
 
 struct Target {
@@ -673,9 +679,21 @@ struct Resolution {
 struct InjectSite<'a> {
     owner: &'a Bean,
     owner_index: usize,
+    label: String,
     qualifier: Option<&'a str>,
     order: Option<&'a str>,
     source: &'a SourceRef,
+}
+
+/// One recorded injection decision, used by the generated wiring report.
+#[derive(Clone, Debug)]
+pub struct WiringDecision {
+    pub owner: String,
+    pub site: String,
+    pub requested: String,
+    pub candidates: Vec<String>,
+    pub selected: Vec<String>,
+    pub reason: String,
 }
 
 struct DependencyResolver<'a> {
@@ -684,6 +702,7 @@ struct DependencyResolver<'a> {
     by_struct: &'a HashMap<String, Vec<usize>>,
     trait_impls: &'a HashMap<String, Vec<usize>>,
     imports: &'a ImportedPackages,
+    decisions: RefCell<Vec<WiringDecision>>,
 }
 
 impl<'a> DependencyResolver<'a> {
@@ -809,6 +828,7 @@ impl<'a> DependencyResolver<'a> {
                     &InjectSite {
                         owner: bean,
                         owner_index: bean_index,
+                        label: format!("parameter {} of `{}`", param_index + 1, constructor.method),
                         qualifier: None,
                         order: None,
                         source: &param.source,
@@ -858,6 +878,7 @@ impl<'a> DependencyResolver<'a> {
                                         &InjectSite {
                                             owner: bean,
                                             owner_index: bean_index,
+                                            label: format!("field `{}`", field.ident),
                                             qualifier: inject.bean.as_deref(),
                                             order: inject.beans.as_deref(),
                                             source: &field.source,
@@ -947,9 +968,14 @@ impl<'a> DependencyResolver<'a> {
     ) -> ResolvedDependency {
         let owner = site.owner;
         let source = site.source;
-        let target_index = if let Some(qualifier) = site.qualifier {
+        let (target_index, candidates_for_report, reason) = if let Some(qualifier) = site.qualifier
+        {
             match self.by_name.get(qualifier).copied() {
-                Some(index) => index,
+                Some(index) => (
+                    index,
+                    vec![qualifier.to_string()],
+                    "explicit bean name".to_string(),
+                ),
                 None => {
                     let unexported = self.imports.packages.iter().find_map(|package| {
                         package
@@ -959,15 +985,15 @@ impl<'a> DependencyResolver<'a> {
                             .map(|_| package.crate_alias.clone())
                     });
                     let message = match unexported {
-                        Some(crate_alias) => format!(
-                            "bean `{}` injects `{qualifier}`, but crate `{crate_alias}` does not export that bean (it is not `pub`)",
-                            owner.name
-                        ),
-                        None => format!(
-                            "bean `{}` injects unknown bean `{qualifier}`",
-                            owner.name
-                        ),
-                    };
+                            Some(crate_alias) => format!(
+                                "bean `{}` injects `{qualifier}`, but crate `{crate_alias}` does not export that bean (it is not `pub`)",
+                                owner.name
+                            ),
+                            None => format!(
+                                "bean `{}` injects unknown bean `{qualifier}`",
+                                owner.name
+                            ),
+                        };
                     diagnostics.push(Diagnostic::error("E0220", message).at(source));
                     return ResolvedDependency::error();
                 }
@@ -980,60 +1006,76 @@ impl<'a> DependencyResolver<'a> {
                 .unwrap_or_default();
             if candidates.is_empty() {
                 if dependency.optional {
+                    self.record(
+                        site,
+                        format!("trait `{trait_name}` (optional)"),
+                        Vec::new(),
+                        Vec::new(),
+                        "no candidates, left empty",
+                    );
                     return ResolvedDependency {
                         expression: quote!(None),
                         targets: Vec::new(),
                     };
                 }
                 diagnostics.push(
-                    Diagnostic::error(
-                        "E0221",
-                        format!(
-                            "bean `{}` requires a bean implementing trait `{trait_name}`, but none is defined or exported",
-                            owner.name
-                        ),
-                    )
-                    .at(source),
-                );
+                        Diagnostic::error(
+                            "E0221",
+                            format!(
+                                "bean `{}` requires a bean implementing trait `{trait_name}`, but none is defined or exported",
+                                owner.name
+                            ),
+                        )
+                        .at(source),
+                    );
                 return ResolvedDependency::error();
             }
+            let names = self.candidate_names(&candidates);
             match self.select_candidate(
                 &candidates,
                 &format!("trait `{trait_name}`"),
                 diagnostics,
                 source,
             ) {
-                Some(index) => index,
+                Some((index, why)) => (index, names, why.to_string()),
                 None => return ResolvedDependency::error(),
             }
         } else if let Some(concrete) = &dependency.concrete {
             let candidates = self.by_struct.get(concrete).cloned().unwrap_or_default();
             if candidates.is_empty() {
                 if dependency.optional {
+                    self.record(
+                        site,
+                        format!("type `{concrete}` (optional)"),
+                        Vec::new(),
+                        Vec::new(),
+                        "no candidates, left empty",
+                    );
                     return ResolvedDependency {
                         expression: quote!(None),
                         targets: Vec::new(),
                     };
                 }
                 diagnostics.push(
-                    Diagnostic::error(
-                        "E0222",
-                        format!(
-                            "bean `{}` requires bean of type `{concrete}`, but none is defined or exported",
-                            owner.name
-                        ),
-                    )
-                    .at(source),
-                );
+                        Diagnostic::error(
+                            "E0222",
+                            format!(
+                                "bean `{}` requires bean of type `{concrete}`, but none is defined or exported",
+                                owner.name
+                            ),
+                        )
+                        .at(source),
+                    );
                 return ResolvedDependency::error();
             }
+            let names = self.candidate_names(&candidates);
             match self.select_candidate(
                 &candidates,
                 &format!("type `{concrete}`"),
                 diagnostics,
                 source,
             ) {
-                Some(index) => index,
+                Some((index, why)) => (index, names, why.to_string()),
                 None => return ResolvedDependency::error(),
             }
         } else {
@@ -1144,6 +1186,14 @@ impl<'a> DependencyResolver<'a> {
             }
         };
 
+        self.record(
+            site,
+            describe_element(dependency),
+            candidates_for_report,
+            vec![target_name.clone()],
+            &reason,
+        );
+
         ResolvedDependency {
             expression,
             targets: vec![target_name],
@@ -1213,6 +1263,18 @@ impl<'a> DependencyResolver<'a> {
             });
             targets.push(name);
         }
+
+        self.record(
+            site,
+            format!("{}<{}>", kind_name(kind), describe_element(element)),
+            self.candidate_names(&candidates),
+            targets.clone(),
+            if site.order.is_some() {
+                "explicit order tag"
+            } else {
+                "bean-name order"
+            },
+        );
 
         let expression = match kind {
             CollectionKind::Vec => quote! { vec![#(#expressions),*] },
@@ -1421,18 +1483,46 @@ impl<'a> DependencyResolver<'a> {
         true
     }
 
+    fn record(
+        &self,
+        site: &InjectSite<'_>,
+        requested: String,
+        candidates: Vec<String>,
+        selected: Vec<String>,
+        reason: &str,
+    ) {
+        self.decisions.borrow_mut().push(WiringDecision {
+            owner: site.owner.name.clone(),
+            site: site.label.clone(),
+            requested,
+            candidates,
+            selected,
+            reason: reason.to_string(),
+        });
+    }
+
+    fn candidate_names(&self, indices: &[usize]) -> Vec<String> {
+        let mut names: Vec<String> = indices
+            .iter()
+            .map(|index| self.targets[*index].name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     fn select_candidate(
         &self,
         candidates: &[usize],
         description: &str,
         diagnostics: &mut Vec<Diagnostic>,
         source: &SourceRef,
-    ) -> Option<usize> {
+    ) -> Option<(usize, &'static str)> {
         let mut candidates = candidates.to_vec();
         candidates.sort_unstable();
         candidates.dedup();
         if candidates.len() == 1 {
-            return Some(candidates[0]);
+            return Some((candidates[0], "only candidate"));
         }
         let primaries: Vec<usize> = candidates
             .iter()
@@ -1440,7 +1530,7 @@ impl<'a> DependencyResolver<'a> {
             .filter(|index| self.targets[*index].primary)
             .collect();
         if primaries.len() == 1 {
-            return Some(primaries[0]);
+            return Some((primaries[0], "primary candidate"));
         }
         diagnostics.push(
             Diagnostic::error(
@@ -1486,6 +1576,26 @@ impl<'a> DependencyResolver<'a> {
                 ctx.config().get::<#ty>(#key)?
             },
         }
+    }
+}
+
+fn describe_element(element: &ElementType) -> String {
+    let base = match (&element.trait_name, &element.concrete) {
+        (Some(trait_name), _) => format!("trait `{trait_name}`"),
+        (None, Some(concrete)) => format!("type `{concrete}`"),
+        _ => "unknown".to_string(),
+    };
+    if element.optional {
+        format!("{base} (optional)")
+    } else {
+        base
+    }
+}
+
+fn kind_name(kind: CollectionKind) -> &'static str {
+    match kind {
+        CollectionKind::Vec => "Vec",
+        CollectionKind::Map => "HashMap<String, ..>",
     }
 }
 

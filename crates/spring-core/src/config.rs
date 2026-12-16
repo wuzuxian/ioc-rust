@@ -42,12 +42,7 @@ impl Config {
 
     pub fn load_file(path: impl AsRef<Path>) -> SpringResult<Self> {
         let path = path.as_ref();
-        let text = fs::read_to_string(path).map_err(|err| SpringError::Io {
-            message: format!("cannot read config file {}: {err}", path.display()),
-        })?;
-        let value = toml_to_json(&text).map_err(|err| SpringError::ConfigParse {
-            message: format!("{}: {err}", path.display()),
-        })?;
+        let value = read_config_file(path)?;
         Ok(Self {
             root: value,
             sources: vec![path.display().to_string()],
@@ -89,15 +84,104 @@ impl Config {
 
     pub fn merge_file(&mut self, path: impl AsRef<Path>) -> SpringResult<()> {
         let path = path.as_ref();
-        let text = fs::read_to_string(path).map_err(|err| SpringError::Io {
-            message: format!("cannot read config file {}: {err}", path.display()),
-        })?;
-        let value = toml_to_json(&text).map_err(|err| SpringError::ConfigParse {
-            message: format!("{}: {err}", path.display()),
-        })?;
+        let value = read_config_file(path)?;
         merge(&mut self.root, value);
         self.sources.push(path.display().to_string());
         Ok(())
+    }
+
+    /// Loads `{base}.{ext}` and, for each profile, `{base}-{profile}.{ext}`
+    /// from `dir`, in declaration order.
+    pub fn load_dir(dir: impl AsRef<Path>, base: &str, profiles: &[String]) -> SpringResult<Self> {
+        let dir = dir.as_ref();
+        let mut config = Self::empty();
+        for extension in SUPPORTED_EXTENSIONS {
+            let path = dir.join(format!("{base}.{extension}"));
+            if path.exists() {
+                config.merge_file(&path)?;
+            }
+        }
+        for profile in profiles {
+            for extension in SUPPORTED_EXTENSIONS {
+                let path = dir.join(format!("{base}-{profile}.{extension}"));
+                if path.exists() {
+                    config.merge_file(&path)?;
+                }
+            }
+        }
+        Ok(config)
+    }
+
+    /// Merges another configuration on top of this one.
+    pub fn merge_config(&mut self, other: Config) {
+        merge(&mut self.root, other.root);
+        self.sources.extend(other.sources);
+    }
+
+    /// Merges the files listed under `spring.config.import`, one level deep.
+    /// Relative paths resolve against `base_dir`.
+    pub fn apply_imports(&mut self, base_dir: impl AsRef<Path>) -> SpringResult<()> {
+        let base_dir = base_dir.as_ref();
+        let imports: Vec<String> = match self.lookup("spring.config.import") {
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect(),
+            Some(Value::String(entry)) => vec![entry.clone()],
+            _ => Vec::new(),
+        };
+        for entry in imports {
+            let candidate = PathBuf::from(&entry);
+            let path = if candidate.is_absolute() {
+                candidate
+            } else {
+                base_dir.join(&candidate)
+            };
+            if !path.exists() {
+                return Err(SpringError::Io {
+                    message: format!("imported configuration `{}` does not exist", path.display()),
+                });
+            }
+            self.merge_file(&path)?;
+        }
+        Ok(())
+    }
+
+    /// Applies `-Dkey=value` command line overrides. A bare `-Dkey` becomes
+    /// `true`, matching the documented startup convention.
+    pub fn with_cli_args<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut entries: Vec<(String, String)> = Vec::new();
+        for arg in args {
+            let arg = arg.into();
+            let Some(spec) = arg.strip_prefix("-D") else {
+                continue;
+            };
+            if spec.is_empty() {
+                continue;
+            }
+            let (key, value) = match spec.split_once('=') {
+                Some((key, value)) => (key, value),
+                None => (spec, "true"),
+            };
+            let key = key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            entries.push((key.to_string(), value.to_string()));
+        }
+        if entries.is_empty() {
+            return self;
+        }
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        for (key, value) in entries {
+            set_path(&mut self.root, &key, parse_env_value(&value));
+        }
+        self.sources.push("command-line".to_string());
+        self
     }
 
     pub fn merge_json(&mut self, value: Value) {
@@ -274,6 +358,60 @@ impl Config {
             .unwrap_or("toml");
         base.with_file_name(format!("{stem}-{profile}.{extension}"))
     }
+}
+
+const SUPPORTED_EXTENSIONS: &[&str] = &["toml", "json", "properties"];
+
+fn read_config_file(path: &Path) -> SpringResult<Value> {
+    let text = fs::read_to_string(path).map_err(|err| SpringError::Io {
+        message: format!("cannot read config file {}: {err}", path.display()),
+    })?;
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let parsed = match extension.as_str() {
+        "json" => serde_json::from_str::<Value>(&text).map_err(|err| err.to_string()),
+        "properties" | "props" | "conf" | "ini" => properties_to_json(&text),
+        _ => toml_to_json(&text),
+    };
+    parsed.map_err(|message| SpringError::ConfigParse {
+        message: format!("{}: {message}", path.display()),
+    })
+}
+
+/// Minimal `key = value` parser: dotted keys build nested objects, scalars are
+/// typed like environment variables, `#` and `!` start comments.
+fn properties_to_json(input: &str) -> Result<Value, String> {
+    let mut root = Value::Object(Map::new());
+    for (index, raw) in input.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').or_else(|| line.split_once(':')) else {
+            return Err(format!("line {}: expected `key = value`", index + 1));
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(format!("line {}: empty key", index + 1));
+        }
+        let value = unquote(value.trim());
+        set_path(&mut root, key, parse_env_value(&value));
+    }
+    Ok(root)
+}
+
+fn unquote(value: &str) -> String {
+    let bytes = value.as_bytes();
+    if bytes.len() >= 2
+        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
+    {
+        return value[1..value.len() - 1].to_string();
+    }
+    value.to_string()
 }
 
 fn toml_to_json(input: &str) -> Result<Value, String> {

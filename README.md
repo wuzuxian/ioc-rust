@@ -37,6 +37,8 @@
   - TOML 文件、profile 覆盖、环境变量覆盖
   - `#[value("key", default = ...)]` 字段注入
   - `SpringApplication::property()` 最低优先级默认值、`definitions_override()` 按名替换 Bean
+  - TOML / JSON / properties、`./conf/app.*` 约定、多 profile、`spring.config.import`、`-Dkey=value`
+  - Banner 与 `--report` 装配报告
   - `TestContext` 门面：内存配置 + Mock 覆盖，不启动 Runner/Server
   - `#[config_properties(prefix = "app")]` + serde 整结构绑定
   - Dashboard 配置树自动脱敏
@@ -419,7 +421,7 @@ pub fn get_greeting_service(ctx: &Container) -> SpringResult<Arc<GreetingService
 ```bash
 cargo spring init <name> [--framework-path <path>]
 cargo spring generate [--manifest-path <Cargo.toml>] [--src <dir>] [--output <file>]
-                      [--module <name>] [--metadata-output <file>]
+                      [--module <name>] [--metadata-output <file>] [--report <file>]
                       [--no-auto-import] [--import <alias>=<metadata.json>]
 cargo spring check    [--manifest-path <Cargo.toml>] [--src <dir>]
                       [--no-auto-import] [--import <alias>=<metadata.json>]
@@ -429,6 +431,7 @@ cargo spring dev      [--manifest-path <Cargo.toml>] [--src <dir>] [--module <na
 ```
 
 - `generate` 默认扫描 `src`，输出 `src/generated/mod.rs`，并在旁边写 `beans.json`。
+- `--report` 额外写一份 Markdown 装配报告：每个 Bean 的条件、依赖、配置键，以及每个注入点的候选集、最终选择和选择原因（唯一候选 / `primary` / 显式命名）。
 - `check` 不写文件，适合 CI。
 - `generate` / `check` 在存在 error 诊断时返回非零退出码。
 - 生成文件默认位于被扫描目录内，但会被排除在后续扫描之外，不会重复生成。
@@ -445,7 +448,7 @@ cargo spring dev      [--manifest-path <Cargo.toml>] [--src <dir>] [--module <na
 
 ## 配置
 
-默认读取 `application.toml`，支持 profile 与环境变量：
+默认优先读取 `./conf/app.*`，目录不存在时回退到 `./application.*`；支持 `.toml`、`.json`、`.properties` 三种格式：
 
 ```toml
 [spring.application]
@@ -463,14 +466,28 @@ name = "Rustacean"
 
 加载顺序（后者覆盖前者）：
 
-1. `application.toml`
-2. `application-{profile}.toml`（`SpringApplication::profile("dev")`）
-3. `SPRING_*` 环境变量
+1. `SpringApplication::property()` 设置的默认值
+2. 基础配置 `app.{toml,json,properties}`（或 `config_file()` 指定的文件）
+3. Profile 配置 `app-{profile}.*`，多个 profile 按声明顺序覆盖
+4. `spring.config.import` 引入的文件（一层，与声明它的文件同优先级）
+5. `SPRING_*` 环境变量
+6. `-Dkey=value` 命令行参数（`-Ddebug` 等价于 `true`）
+
+`spring.app.config.dir` 可以改写配置目录；它本身需要由环境变量、命令行或 `config_dir()` 提供：
+
+```rust
+SpringApplication::builder()
+    .config_dir("./conf")          // 或 .config_file("./conf/app.toml")
+    .profiles(["dev", "local"])    // 后者覆盖前者
+    .property("server.host", "0.0.0.0")  // 最低优先级
+    .banner("my-app v1.0")
+```
 
 环境变量映射规则：`SPRING_` 前缀 + 大写、`__` 表示层级分隔。例如：
 
 ```bash
 SPRING_GREETING__PREFIX=Hi cargo run
+SPRING_SPRING__DASHBOARD__PORT=18090 cargo run   # spring.dashboard.port
 ```
 
 配置读取 API：
@@ -626,6 +643,8 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 - 注入：集合排序（显式顺序、`*` 通配、`name?`、缺省按名排序）、Map 收集、集合限定符与未知条目的诊断、构造器参数配置绑定
 - 工厂方法：`#[bean]` 生成定义与访问器、父 Beans 依赖、`SpringResult` 返回值、命名冲突、非配置类/非 `Arc` 返回值/无 `&self`/被代理父类的诊断
 - 条件装配：配置项存在/等值、profile、Bean 存在性、`any`/`all`/`not`、多注解 AND、按定义顺序求值、跳过 Bean 的注入报错、跳过列表与事件、注解语法错误诊断
+- 配置分层：`-D` 参数、properties/JSON 格式、配置目录与多 profile 顺序、`spring.config.import`、属性层低于文件
+- 装配报告：Bean 清单与注入决策（唯一候选 / `primary` 的选择原因）
 - 配置：`property()` 最低优先级、环境变量覆盖、`definitions_override()` 按名替换、`TestContext` 构建
 - AOP pointcut、通知链顺序、`ProceedingJoinPoint::proceed` 单次约束
 - Dashboard HTTP API：Bean 状态、实例化、刷新、404、配置脱敏、CSRF 头、SPA 页面
@@ -636,8 +655,8 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 
 ## 后续方向
 
-- 配置优先级补全（CLI 参数、多 profile、JSON/properties 格式）
-- 装配决策报告、Banner 与日志接入
+- 日志接入（可选 `tracing` feature）与 YAML 配置格式
+- Dashboard 多实例聚合、调用耗时指标、鉴权
 - 更完整的 AspectJ pointcut / advice 参数绑定
 - 增量生成、文件监听、构建脚本集成
 - Dashboard 多实例聚合、调用耗时指标、鉴权

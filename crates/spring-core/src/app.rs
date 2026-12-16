@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -22,15 +22,27 @@ use crate::{Config, Container, SpringError, SpringResult};
 /// Shutdown reverses the resource order: cancel the root context, stop servers,
 /// wait for their threads, then destroy beans in reverse creation order.
 pub struct SpringApplication {
-    config_file: PathBuf,
-    config_required: bool,
-    profile: Option<String>,
+    config_source: ConfigSource,
+    profiles: Vec<String>,
+    banner: Option<String>,
     definitions: Vec<BeanDefinition>,
     overrides: Vec<BeanDefinition>,
     properties: Vec<(String, String)>,
     dashboard: DashboardPreference,
     creation_timeout: Duration,
     shutdown_timeout: Option<Duration>,
+}
+
+/// Where configuration files come from.
+#[derive(Clone, Debug)]
+enum ConfigSource {
+    /// `./conf/app.*` when it exists, otherwise `./application.*`.
+    Convention,
+    File {
+        path: PathBuf,
+        required: bool,
+    },
+    Dir(PathBuf),
 }
 
 #[derive(Clone, Debug)]
@@ -43,9 +55,9 @@ enum DashboardPreference {
 impl Default for SpringApplication {
     fn default() -> Self {
         Self {
-            config_file: PathBuf::from("application.toml"),
-            config_required: false,
-            profile: None,
+            config_source: ConfigSource::Convention,
+            profiles: Vec::new(),
+            banner: None,
             definitions: Vec::new(),
             overrides: Vec::new(),
             properties: Vec::new(),
@@ -66,20 +78,47 @@ impl SpringApplication {
     }
 
     pub fn config_file(mut self, path: impl Into<PathBuf>) -> Self {
-        self.config_file = path.into();
-        self.config_required = true;
+        self.config_source = ConfigSource::File {
+            path: path.into(),
+            required: true,
+        };
         self
     }
 
     /// Loads the config file if it exists; otherwise starts with defaults.
     pub fn optional_config_file(mut self, path: impl Into<PathBuf>) -> Self {
-        self.config_file = path.into();
-        self.config_required = false;
+        self.config_source = ConfigSource::File {
+            path: path.into(),
+            required: false,
+        };
+        self
+    }
+
+    /// Loads `app.*` and `app-{profile}.*` from this directory, ignoring the
+    /// `./conf` convention.
+    pub fn config_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config_source = ConfigSource::Dir(dir.into());
         self
     }
 
     pub fn profile(mut self, profile: impl Into<String>) -> Self {
-        self.profile = Some(profile.into());
+        self.profiles.push(profile.into());
+        self
+    }
+
+    /// Activates several profiles; later profiles override earlier ones.
+    pub fn profiles<I, S>(mut self, profiles: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.profiles.extend(profiles.into_iter().map(Into::into));
+        self
+    }
+
+    /// Text printed when the application starts. `None` prints nothing.
+    pub fn banner(mut self, banner: impl Into<String>) -> Self {
+        self.banner = Some(banner.into());
         self
     }
 
@@ -141,6 +180,11 @@ impl SpringApplication {
     /// Runs the full start-up sequence and returns a handle to the running
     /// application.
     pub fn start(self) -> SpringResult<StartedApplication> {
+        if let Some(banner) = &self.banner {
+            if !banner.is_empty() {
+                println!("{banner}");
+            }
+        }
         let config = self.load_config()?;
         let dashboard_options = self.resolve_dashboard_options(&config)?;
         let definitions = merged_definitions(self.definitions, self.overrides);
@@ -240,20 +284,80 @@ impl SpringApplication {
         result
     }
 
+    /// Builds configuration with the documented precedence, lowest first:
+    /// `property()` defaults, convention/file layer, `spring.config.import`,
+    /// `SPRING_*` environment variables, then `-Dkey=value` command line args.
     fn load_config(&self) -> SpringResult<Config> {
-        let config = if self.config_required {
-            Config::load(&self.config_file, self.profile.as_deref())?
-        } else {
-            Config::load_optional(&self.config_file, self.profile.as_deref())?
-        };
-        let mut config = config.with_env("SPRING_");
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let bootstrap = Config::empty()
+            .with_env("SPRING_")
+            .with_cli_args(args.iter().cloned());
+        let configured_dir = bootstrap
+            .get_optional::<String>("spring.app.config.dir")
+            .ok()
+            .flatten()
+            .map(PathBuf::from);
+
+        let mut config = Config::empty();
+        for (key, value) in &self.properties {
+            config.set_default_str(key, value);
+        }
         if !self.properties.is_empty() {
-            for (key, value) in &self.properties {
-                config.set_default_str(key, value);
-            }
             config.push_source("properties");
         }
-        Ok(config)
+
+        let base_dir = match &self.config_source {
+            ConfigSource::File { path, required } => {
+                if path.exists() {
+                    config.merge_file(path)?;
+                } else if *required {
+                    return Err(SpringError::Io {
+                        message: format!("configuration file `{}` does not exist", path.display()),
+                    });
+                }
+                for profile in &self.profiles {
+                    let sibling = Config::path_for_profile(path, profile);
+                    if sibling.exists() {
+                        config.merge_file(&sibling)?;
+                    }
+                }
+                path.parent().map(Path::to_path_buf).unwrap_or_default()
+            }
+            ConfigSource::Dir(dir) => {
+                config.merge_config(Config::load_dir(dir, "app", &self.profiles)?);
+                dir.clone()
+            }
+            ConfigSource::Convention => {
+                let dir = configured_dir.or_else(|| {
+                    let default = PathBuf::from("conf");
+                    default.is_dir().then_some(default)
+                });
+                match dir {
+                    Some(dir) => {
+                        config.merge_config(Config::load_dir(&dir, "app", &self.profiles)?);
+                        dir
+                    }
+                    None => {
+                        for extension in ["toml", "json", "properties"] {
+                            let path = PathBuf::from(format!("application.{extension}"));
+                            if path.exists() {
+                                config.merge_file(&path)?;
+                            }
+                            for profile in &self.profiles {
+                                let sibling = Config::path_for_profile(&path, profile);
+                                if sibling.exists() {
+                                    config.merge_file(&sibling)?;
+                                }
+                            }
+                        }
+                        PathBuf::from(".")
+                    }
+                }
+            }
+        };
+
+        config.apply_imports(&base_dir)?;
+        Ok(config.with_env("SPRING_").with_cli_args(args))
     }
 
     fn resolve_dashboard_options(&self, config: &Config) -> SpringResult<Option<DashboardOptions>> {

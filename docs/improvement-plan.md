@@ -15,7 +15,15 @@
 | **M2**（P1-1、P1-3、P1-5） | ✅ 已完成 | 集合注入、构造器参数配置注入、程序化配置与测试覆盖 |
 | **M3**（P1-4） | ✅ 已完成 | `#[bean]` 工厂方法 |
 | **M4**（P2-1） | ✅ 已完成 | 条件装配 |
-| M5（P2-3、P2-4、P3-1） | 待开始 | 配置体系、Banner/日志、装配决策报告 |
+| **M5**（P2-3、P2-4、P3-1） | ✅ 已完成 | 配置体系、Banner、装配决策报告（日志与 YAML 留作后续） |
+
+M5 的落地结果（供后续对照）：
+
+- 配置：`Config::load_dir` / `apply_imports` / `with_cli_args` / `merge_config`；`read_config_file` 按扩展名分派 TOML、JSON、properties；`properties_to_json` 支持 `=`/`:`、引号与注释。
+- 应用层：`config_dir()`、`profiles()`、`banner()`；`load_config` 按 Property < 文件 < Profile < import < 环境变量 < `-D` 的次序叠加。
+- 装配报告：`resolve` 记录 `WiringDecision`（owner、注入点、期望类型、候选、选中、原因），`cargo spring generate --report <file>` 输出 Markdown，示例产物见 `examples/hello-spring/docs/wiring-report.md`。
+- 未做：YAML 格式（需要新依赖）、`tracing` 日志接入、`spring.profiles.active` 自动驱动 profile（现在 profile 由 `profiles()` 传入，`on_profile` 读配置键）。
+- 测试：`crates/spring-core/tests/config_layers.rs`（8 项）+ `crates/spring-codegen/tests/generate.rs` 新增 2 项报告测试。
 
 M4 的落地结果（供后续对照）：
 
@@ -104,7 +112,7 @@ Go-Spring 是**启动期反射容器**：Bean 在 `init()` 里注册进全局表
 | A6 | 优雅关闭链 | cancel ctx → 停 Server → 等退出 → 销毁 Bean → flush | **已实现**：cancel → 停 Server → 等线程 → 逆序销毁 → `closed` | P0 ✅ |
 | A7 | 阻塞启动语义 | `Run()` 阻塞到信号；`RunAsync()` 返回 stop | ~~仅在 dashboard 开启时阻塞~~ → **已实现**：`run()` 无条件阻塞到信号，`run_async()` 交还控制权 | P0 ✅ |
 | A8 | 低优先级程序化配置 | `app.Property("k","v")` | **已实现**：`SpringApplication::property()`（`set_if_missing`，低于文件与环境变量）+ `TestContext` | P1 ✅ |
-| A9 | Banner / 日志先于容器 | Banner、日志在容器前初始化 | 无 Banner；无日志系统，只有 EventBus | P2 |
+| A9 | Banner / 日志先于容器 | Banner、日志在容器前初始化 | **Banner 已实现**（`SpringApplication::banner`，`start()` 最先打印）；日志仍只有 EventBus，`tracing` 接入留作后续 | P2（Banner ✅） |
 
 ### B. 注入表达力（doc 02 的核心）
 
@@ -134,10 +142,10 @@ Go-Spring 是**启动期反射容器**：Bean 在 `init()` 里注册进全局表
 
 | # | 能力 | Go-Spring | 当前实现 | 优先级 |
 |---|---|---|---|---|
-| D1 | 优先级链 | CLI > 环境变量 > Profile > 基础文件 > Property | 基础文件 < Profile < 环境变量；**无 CLI 层、无 Property 层**，且 profile 只能由 builder 硬传，不能从 `spring.profiles.active` 读取 | P2 |
-| D2 | 文件格式 | properties / yaml / toml / json | 仅 TOML | P2 |
-| D3 | 多 profile | 逗号分隔，后加载覆盖先加载 | 单个 `Option<String>`（`app.rs:17`） | P2 |
-| D4 | 配置目录约定 | `./conf/app.*`，`spring.app.config.dir` 可改 | 固定 `application.toml` 相对路径 | P2 |
+| D1 | 优先级链 | CLI > 环境变量 > Profile > 基础文件 > Property | **已实现**：Property < 基础文件 < Profile < import < 环境变量 < `-D`；多 profile 按声明顺序覆盖 | P2 ✅ |
+| D2 | 文件格式 | properties / yaml / toml / json | **已实现** TOML / JSON / properties；YAML 因需要新依赖暂未支持 | P2 ✅（YAML 除外） |
+| D3 | 多 profile | 逗号分隔，后加载覆盖先加载 | **已实现**：`profiles(["dev","local"])`，按顺序合并 | P2 ✅ |
+| D4 | 配置目录约定 | `./conf/app.*`，`spring.app.config.dir` 可改 | **已实现**：默认 `./conf/app.*`，回退 `./application.*`；`config_dir()` / `spring.app.config.dir` 可改 | P2 ✅ |
 | D5 | 配置导入 | `spring.config.import`（仅一层） | 有 `merge_file`，无导入指令解析 | P2 |
 | D6 | 动态配置 | `Dync[T]` + `gs.RefreshProperties(ctx)` | ❌ | P3 |
 
@@ -147,7 +155,7 @@ Go-Spring 是**启动期反射容器**：Bean 在 `init()` 里注册进全局表
 
 | # | 能力 | Go-Spring | 当前实现 | 优先级 |
 |---|---|---|---|---|
-| E1 | 装配决策记录 | `_app_bean_wire` 标签记录每个注入点的候选集与选中者 | ❌ 事件只记录创建/失败，无"候选 → 选中" | P3（编译期做更强） |
+| E1 | 装配决策记录 | `_app_bean_wire` 标签记录每个注入点的候选集与选中者 | **已实现（编译期）**：`cargo spring generate --report` 输出每个注入点的候选、选中与原因，无需重放现场 | P3 ✅ |
 | E2 | 结构化事件字段 | `owner` / `type` / `tag` / `candidates` / `bean` | 事件为 `kind` + 单条字符串（`event.rs:8`） | P3 |
 | E3 | 启动失败定位 | `wire beans failed` + `error` + `path` | 有 `CircularDependency.path`；普通注入失败无完整依赖链 | P3 |
 
@@ -401,7 +409,7 @@ pub struct RedisService { ... }
 
 编译期模型下，`#[bean]`（P1-4）+ 条件装配（P2-1）已覆盖 Module 的绝大多数场景；Group（配置字典 → N 个实例）可在 `#[bean]` 方法内手写循环。等 P1-4 / P2-1 落地后依真实需求再评估，避免过早抽象。
 
-#### P2-3 配置体系补全（M）
+#### P2-3 配置体系补全（M） ✅
 
 - 优先级补到 5 层：CLI `-Dkey=value`（`-Ddebug` 视为 `true`）> 环境变量 > Profile 文件 > 基础文件 > `Property()`。
 - `profiles: Vec<String>`，按声明顺序 merge。
@@ -414,7 +422,7 @@ pub struct RedisService { ... }
 
 **验收**：单一测试覆盖 5 层优先级；多 profile 顺序覆盖；`spring.config.import` 一层生效、嵌套导入被忽略。
 
-#### P2-4 Banner 与日志（S）
+#### P2-4 Banner 与日志（S）— Banner ✅，日志待做
 
 - `SpringApplication::banner(str)`，`spring.banner.enabled=false` 关闭。
 - 日志：可选 `tracing` feature，在容器初始化**之前**初始化；EventBus 事件同时桥接到 `tracing`（doc 03 要求日志先于容器，因为容器启动过程本身要打日志）。
@@ -425,7 +433,7 @@ pub struct RedisService { ... }
 
 ### P3：可观测性与长尾
 
-#### P3-1 编译期装配报告（M，优于 Go-Spring 的运行期日志）
+#### P3-1 编译期装配报告（M，优于 Go-Spring 的运行期日志） ✅
 
 `cargo spring generate --report src/generated/wiring.md` 输出：每个 Bean 的候选集、选中者、选择原因（唯一候选 / `primary` / 显式名 / 唯一 trait 实现）、被条件剔除的原因、依赖边、用到的配置键。
 
