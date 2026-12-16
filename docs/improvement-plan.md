@@ -17,6 +17,7 @@
 | **M4**（P2-1） | ✅ 已完成 | 条件装配 |
 | **M5**（P2-3、P2-4、P3-1） | ✅ 已完成 | 配置体系、Banner、装配决策报告（日志与 YAML 留作后续） |
 | **M6**（异步 tokio 适配） | ✅ 已完成 | 共享 async runtime、async Bean 工厂/钩子、`AsyncRunner`/`AsyncServer`、异步 Web handler、`AppContext` 异步等待 |
+| **M7**（P4-1 ~ P4-7，收编 P1-2 / P2-4） | 📋 规划 | 异步收尾与 Web 生产化：AsyncMiddleware、lifecycle trait object 导出、关停预算、错误映射、流式响应、请求上下文（见 §4 P4） |
 
 M6 的落地结果（供后续对照）：
 
@@ -311,7 +312,7 @@ request_shutdown → cancel root ctx → 所有 Server::stop()
 
 **验收**：新增 codegen 测试覆盖排序、通配、可空条目、名字错误四类场景；示例中按 `Vec<Arc<dyn Filter>>` 构建过滤器链。
 
-#### P1-2 `spring::Lazy<T>` 延迟注入（M）
+#### P1-2 `spring::Lazy<T>` 延迟注入（M）— 已收编进 M7（见 §4 P4 既有项收编）
 
 **问题**：当前循环依赖一律生成期报错（`resolve.rs:1256`，E0230），无法表达 doc 02 的"有限支持"。
 
@@ -433,7 +434,7 @@ pub struct RedisService { ... }
 
 **验收**：单一测试覆盖 5 层优先级；多 profile 顺序覆盖；`spring.config.import` 一层生效、嵌套导入被忽略。
 
-#### P2-4 Banner 与日志（S）— Banner ✅，日志待做
+#### P2-4 Banner 与日志（S）— Banner ✅，日志（tracing）已收编进 M7（见 §4 P4 既有项收编）
 
 - `SpringApplication::banner(str)`，`spring.banner.enabled=false` 关闭。
 - 日志：可选 `tracing` feature，在容器初始化**之前**初始化；EventBus 事件同时桥接到 `tracing`（doc 03 要求日志先于容器，因为容器启动过程本身要打日志）。
@@ -464,6 +465,62 @@ Rust 的借用模型与多线程一致性问题使其成本远高于 Go。先确
 
 ---
 
+### P4：异步收尾与 Web 生产化（M7）
+
+M6 完成了 tokio 适配的主干（共享 runtime、async Bean/钩子、`AsyncRunner`/`AsyncServer`、异步 handler）。M7 处理 M6 明确留作后续的缺口，并把 Web 层推向生产可用。
+
+#### P4-1 AsyncMiddleware 与异步中间件链（M）
+
+- 现状：sync middleware 包 async handler 时，适配器把整条路由放进 `spawn_blocking` 并用 `async_rt::block_on` 桥接 async tail（`RouteDef::execute` 的混合路径）——语义正确但多一次线程切换。
+- 方案：新增 `#[async_trait] trait AsyncMiddleware { async fn process(&self, request, next: AsyncNext) -> SpringResult<Response> }`；`RouteDef` 的中间件条目升级为 `enum MiddlewareLayer { Sync(..), Async(..) }`；`execute_async` 组合异步链原生 await，混合链语义：sync 层包裹 async 下游时桥接、async 层原生 await。路由注解 `middleware = "a,b"` 按 Bean 实现的 trait 自动分派到对应层；`E0434` 扩展为两个 trait 均可满足。
+- 涉及文件：`crates/spring-web/src/middleware.rs`、`route.rs`、`crates/spring-codegen/src/resolve.rs`（中间件 Bean 解析与产物）、`crates/spring-web-axum/src/server.rs`（分派简化）。
+- 验收：async handler + async middleware 全链路无 `spawn_blocking`（可用耗时基准对比桥接路径）；codegen 测试断言混合链产物；同步中间件既有行为不变。
+
+#### P4-2 `#[bean]` 支持 lifecycle trait object 返回（S）
+
+- 现状：`#[bean]` 禁止 trait object 返回（E0411），async Server/Runner 只能以 stereotype 结构体声明，第三方 server bean（如 gRPC）无法经 `#[bean(server)]` 导出。
+- 方案：E0411 增加白名单——返回类型路径为 `Arc<dyn Server>` / `Arc<dyn AsyncServer>` / `Arc<dyn Runner>` / `Arc<dyn AsyncRunner>`（含 `spring::` 前缀）时放行；生成器按返回类型直接产出 caster（trait object 已在 `Arc<dyn ...>` 形态存储，downcast 后按需包适配器）。
+- 涉及文件：`crates/spring-codegen/src/ast.rs`（E0411 校验与类型记录）、`emit.rs`（caster 分派）。
+- 验收：codegen 测试覆盖 `#[bean] async fn grpc() -> SpringResult<Arc<dyn AsyncServer>>` 产出适配器 caster；普通 trait object 返回仍报 E0411。
+
+#### P4-3 优雅关停阶段化与 drain 超时预算（M）
+
+- 现状：`shutdown_timeout()` 只约束等待 server 线程结束；axum graceful drain 无上限，单个 server 卡死会拖住全部关停流程。
+- 方案：`Server` / `AsyncServer` 增加默认方法 `fn drain_timeout(&self) -> Option<Duration> { None }`（或 builder 级 `drain_timeout(Duration)` 兜底）；`StartedApplication::shutdown` 重排为显式阶段：cancel → 逐个 `stop()` → drain 等待（每 server 独立超时，超时记 `shutdown_timeout` 事件并放弃该线程）→ join → 逆序销毁。async server 内部用 `ctx.wait_timeout_async(drain)` 感知预算。
+- 涉及文件：`crates/spring-core/src/lifecycle.rs`、`app.rs`、`crates/spring-web-axum/src/server.rs`。
+- 验收：集成测试注入一个不退出的 server，验证超时后其余 server 正常就绪关停、销毁流程按序完成、事件流有超时记录。
+
+#### P4-4 错误 → HTTP 统一映射（S）
+
+- 现状：handler 返回 `Err` 一律转 500 JSON（`{"error": ...}`）。
+- 方案：`spring-web` 增加 `trait ErrorEncoder { fn encode(&self, error: &SpringError) -> Response }`；适配器构造时从容器解析 `Option<Arc<dyn ErrorEncoder>>`（按类型唯一候选），缺省保持 500 JSON 行为。这是 Spring `@ExceptionHandler` 的编译期对应物。
+- 验收：web-demo 注入自定义 encoder 演示 `NotFound` → 404、校验错误 → 422；缺省行为不变（回归现有测试）。
+
+#### P4-5 流式响应（M）
+
+- 现状：`Response.body: Vec<u8>` 全量缓冲，SSE / 大文件传输不适用。
+- 方案：`spring-web` 定义中性流抽象（如 `Response::stream(Pin<Box<dyn Stream<Item = Result<Bytes, ...>> + Send>>)` 或独立 `StreamingResponse`）；`RouteDef` 允许 async handler 返回流式变体；axum 适配器直通 `Body::from_stream`。仅 async 路由支持，同步 handler 维持缓冲模型。
+- 验收：web-demo 增加 SSE 示例路由；测试验证分块顺序、客户端断开与关停时的流中断。
+
+#### P4-6 请求上下文传递（M）
+
+- 现状：middleware 与 handler 之间只能靠 header / path param 传 request id、身份等信息。
+- 方案：`Request` 增加 `extensions` 存储（`HashMap<TypeId, Box<dyn Any + Send + Sync>>` + typed `set_extension` / `extension::<T>()`）；适配器与 middleware 在进入 handler 前填充；handler 读取，无需改路由签名校验。
+- 验收：web-demo 中 auth middleware 注入 `CurrentUser` extension，handler 读取并进响应；既有 handler 签名与生成代码不变。
+
+#### P4-7 测试与工具补齐（S）
+
+- `TestContext::builder()` 支持注册 async runner/server（内部走适配器），`#[tokio::test]` 可直接验证异步 Bean 行为，无需手工构造 `BeanDefinition`；
+- README「异步支持」章节补 `#[tokio::test]` + `TestContext` 模板。
+
+**既有项收编**：P1-2 `Lazy<T>`（async 侧用 tokio `OnceCell` 保证跨 await 安全初始化）与 P2-4 的 tracing 日志部分纳入 M7 一并实施（排最后）。YAML 配置与 `spring.profiles.active` 自动驱动仍留待后续里程碑。
+
+**建议实施顺序**：P4-2 → P4-1 → P4-3（M6 收尾）→ P4-4 → P4-6 → P4-5（Web 生产化）→ P4-7 → P1-2 / P2-4。
+
+**验收汇总**：async 链路全速化（无桥接开销）；故障注入下关停按时完成；错误映射与请求上下文有 demo + 测试；全程回归 `cargo test --workspace` 与 web-demo curl 场景；现有示例重新生成零 diff。
+
+---
+
 ## 5. 明确不跟进的部分
 
 | 项 | 理由 |
@@ -487,6 +544,8 @@ Rust 的借用模型与多线程一致性问题使其成本远高于 Go。先确
 | M3 | P1-4 `#[bean]` | 打通第三方类型接入 |
 | M4 | P2-1 条件装配 | 多环境 / 按需启用的基础（完成后 P2-2 可能不再需要） |
 | M5 | P2-3、P2-4、P3-1 | 配置体系与诊断体验 |
+| M6 | 异步 tokio 适配（见实施进度 M6 落地结果） | 共享 async runtime、async Bean/钩子、`AsyncRunner`/`AsyncServer`、异步 handler、`AppContext` 异步等待 |
+| M7 | P4-1 ~ P4-7（收编 P1-2、P2-4 日志） | 异步收尾与 Web 生产化：AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具 |
 
 **关键耦合点**：P2-1 的条件裁剪必须插在 `refresh` 之前，而 P0-3 的 Ready 屏障要求 refresh 之后才开放端口。因此建议 P0 阶段就把 `start()` 重排成显式阶段机，后续 P2-1 只是向 `resolve` 阶段插入一步，不必再改主流程。
 
