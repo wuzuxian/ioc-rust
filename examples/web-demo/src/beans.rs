@@ -93,6 +93,29 @@ impl AsyncUserRepo for SlowAsyncUserRepo {
     }
 }
 
+/// Async AOP: wraps `AsyncUserRepo.find_delayed` on the async advice chain.
+/// The proxy transparently replaces the injected `Arc<dyn AsyncUserRepo>`,
+/// so the controller needs no changes; the advice itself awaits
+/// `proceed_async()` around the simulated remote call.
+#[aspect(order = 5)]
+pub struct AsyncTimingAspect;
+
+impl AsyncTimingAspect {
+    #[around("AsyncUserRepo.find_delayed")]
+    pub(crate) async fn around(
+        &self,
+        pjp: &AsyncProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        let started = std::time::Instant::now();
+        let result = pjp.proceed_async().await?;
+        println!(
+            "[async-aop] AsyncUserRepo.find_delayed took {:?}",
+            started.elapsed()
+        );
+        Ok(result)
+    }
+}
+
 #[controller]
 pub struct UserController {
     #[inject]

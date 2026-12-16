@@ -9,7 +9,7 @@ use syn::spanned::Spanned;
 use syn::{
     Attribute, Fields, GenericArgument, Ident, Item, ItemEnum, ItemImpl, ItemStruct, ItemTrait,
     LitBool, LitInt, LitStr, Meta, PathArguments, ReturnType, Token, TraitItem, Type,
-    TypeParamBound, Visibility,
+    TypeParamBound, UseTree, Visibility,
 };
 
 use crate::diagnostic::{Diagnostic, SourceRef};
@@ -233,6 +233,9 @@ pub struct AdviceMethod {
     pub method: String,
     pub pointcut: String,
     pub order: i32,
+    /// `async fn` advice; runs on the async advice chain around async target
+    /// methods.
+    pub is_async: bool,
     pub params: Vec<Type>,
     pub output: ReturnType,
     pub source: SourceRef,
@@ -377,6 +380,10 @@ pub struct TraitMethod {
     pub source: SourceRef,
     pub spring_result_inner: Option<Type>,
     pub is_spring_result: bool,
+    /// `async fn` in a `#[async_trait]` trait; such methods run through the
+    /// async advice chain and the generated proxy impl carries
+    /// `#[::spring::async_trait]`.
+    pub is_async: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -392,6 +399,10 @@ pub struct Model {
     pub traits: BTreeMap<String, TraitModel>,
     pub diagnostics: Vec<Diagnostic>,
     pub type_paths: BTreeMap<String, String>,
+    /// Names brought into scope by `use` imports across the scanned files,
+    /// mapped to their absolute paths. Used to qualify generated signatures
+    /// so they do not depend on the generated module's (absent) imports.
+    pub use_imports: BTreeMap<String, String>,
 }
 
 pub fn scan(project_root: &Path, src_dir: &Path, output: &Path) -> Model {
@@ -404,6 +415,7 @@ struct Scanner {
     project_root: PathBuf,
     output: PathBuf,
     type_paths: BTreeMap<String, String>,
+    use_imports: BTreeMap<String, String>,
     ambiguous_type_names: HashSet<String>,
     beans: Vec<Bean>,
     traits: BTreeMap<String, TraitModel>,
@@ -441,6 +453,7 @@ impl Scanner {
             project_root: project_root.to_path_buf(),
             output: output.to_path_buf(),
             type_paths: BTreeMap::new(),
+            use_imports: BTreeMap::new(),
             ambiguous_type_names: HashSet::new(),
             beans: Vec::new(),
             traits: BTreeMap::new(),
@@ -552,8 +565,64 @@ impl Scanner {
                 display_path,
                 module,
             };
+            self.collect_use_imports(&file.items);
             self.collect_type_paths(&file.items, &context);
             self.walk_items(&file.items, &context);
+        }
+    }
+
+    /// Flattens a file's `use` declarations into `name -> absolute path`
+    /// entries so generated signatures can be emitted without depending on
+    /// the generated module's imports. Globs and `self`/`super` roots are
+    /// skipped; the first import of a name wins.
+    fn collect_use_imports(&mut self, items: &[Item]) {
+        for item in items {
+            if let Item::Use(item) = item {
+                let mut prefix = String::new();
+                self.collect_use_tree(&item.tree, &mut prefix);
+            }
+        }
+    }
+
+    fn collect_use_tree(&mut self, tree: &UseTree, prefix: &mut String) {
+        match tree {
+            UseTree::Path(path) => {
+                let segment = path.ident.to_string();
+                if matches!(segment.as_str(), "self" | "super") {
+                    return;
+                }
+                let position = prefix.len();
+                if !prefix.is_empty() {
+                    prefix.push_str("::");
+                }
+                prefix.push_str(&segment);
+                self.collect_use_tree(&path.tree, prefix);
+                prefix.truncate(position);
+            }
+            UseTree::Name(name) => {
+                let name = name.ident.to_string();
+                let full = if prefix.is_empty() {
+                    format!("::{name}")
+                } else {
+                    format!("::{prefix}::{name}")
+                };
+                self.use_imports.entry(name).or_insert(full);
+            }
+            UseTree::Rename(rename) => {
+                let name = rename.rename.to_string();
+                let full = if prefix.is_empty() {
+                    format!("::{}", rename.ident)
+                } else {
+                    format!("::{prefix}::{}", rename.ident)
+                };
+                self.use_imports.entry(name).or_insert(full);
+            }
+            UseTree::Glob(_) => {}
+            UseTree::Group(group) => {
+                for item in &group.items {
+                    self.collect_use_tree(item, prefix);
+                }
+            }
         }
     }
 
@@ -982,6 +1051,30 @@ impl Scanner {
                 TraitItem::Fn(method) => {
                     let method_source =
                         SourceRef::new(&context.display_path, method.sig.ident.span());
+                    // Async trait methods are proxyable only in `#[async_trait]`
+                    // traits: the macro desugars them into dyn-safe boxed
+                    // futures. A native `async fn` trait method (RPITIT) is not
+                    // dyn-compatible, so `Arc<dyn Trait>` injections could not
+                    // compile even if the proxy were generated.
+                    let is_async = method.sig.asyncness.is_some();
+                    if is_async {
+                        match async_trait_kind(&item.attrs) {
+                            AsyncTraitKind::Plain => {}
+                            AsyncTraitKind::NotSend => {
+                                unsupported.get_or_insert_with(|| {
+                                    "async_trait(?Send) traits are not supported by the AOP proxy generator (generated futures must be Send)".to_string()
+                                });
+                            }
+                            AsyncTraitKind::Missing => {
+                                unsupported.get_or_insert_with(|| {
+                                    format!(
+                                        "trait method `{}` is async but the trait is not marked `#[async_trait]`, so it cannot be made into an object",
+                                        method.sig.ident
+                                    )
+                                });
+                            }
+                        }
+                    }
                     if let Some(reason) = unsupported_trait_method(&method.sig) {
                         unsupported.get_or_insert(reason);
                     }
@@ -1000,6 +1093,7 @@ impl Scanner {
                         source: method_source,
                         spring_result_inner,
                         is_spring_result,
+                        is_async,
                     });
                 }
                 TraitItem::Const(item) => {
@@ -1071,6 +1165,7 @@ impl Scanner {
             traits: self.traits,
             diagnostics: self.diagnostics,
             type_paths: self.type_paths,
+            use_imports: self.use_imports,
         }
     }
 
@@ -1715,14 +1810,11 @@ impl Scanner {
                     .at(&method.source),
                 );
             }
-            if method.sig.receiver().is_none()
-                || !method.sig.generics.params.is_empty()
-                || method.sig.asyncness.is_some()
-            {
+            if method.sig.receiver().is_none() || !method.sig.generics.params.is_empty() {
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0030",
-                        "advice methods must be synchronous methods taking `&self`",
+                        "advice methods must take `&self` and must not be generic (`async fn` is allowed and runs on the async advice chain)",
                     )
                     .at(&method.source),
                 );
@@ -1769,6 +1861,7 @@ impl Scanner {
                         method: method.sig.ident.to_string(),
                         pointcut,
                         order: order.unwrap_or(default_order),
+                        is_async: method.sig.asyncness.is_some(),
                         params,
                         output: method.sig.output.clone(),
                         source: method.source.clone(),
@@ -2447,10 +2540,37 @@ fn parse_advice_attr(attr: &Attribute) -> syn::Result<(String, Option<i32>)> {
     })
 }
 
-fn unsupported_trait_method(sig: &syn::Signature) -> Option<String> {
-    if sig.asyncness.is_some() {
-        return Some(format!("method `{}` is async", sig.ident));
+/// How a trait declares its async methods: `#[async_trait]` (proxyable),
+/// `#[async_trait(?Send)]` (rejected: generated futures must be Send), or
+/// none (native RPITIT, not dyn-compatible).
+enum AsyncTraitKind {
+    Plain,
+    NotSend,
+    Missing,
+}
+
+fn async_trait_kind(attrs: &[syn::Attribute]) -> AsyncTraitKind {
+    let kind = AsyncTraitKind::Missing;
+    for attribute in attrs {
+        let Some(name) = attribute.path().segments.last() else {
+            continue;
+        };
+        if name.ident != "async_trait" {
+            continue;
+        }
+        let not_send = attribute
+            .parse_args_with(<syn::token::Question as syn::parse::Parse>::parse)
+            .is_ok();
+        return if not_send {
+            AsyncTraitKind::NotSend
+        } else {
+            AsyncTraitKind::Plain
+        };
     }
+    kind
+}
+
+fn unsupported_trait_method(sig: &syn::Signature) -> Option<String> {
     if !sig.generics.params.is_empty() {
         return Some(format!("method `{}` is generic", sig.ident));
     }

@@ -114,78 +114,157 @@ fn render_advice_adapter(advice: &AdvicePlan) -> TokenStream {
     let method = format_ident!("{}", advice.method);
     let name = format!("{}::{}", advice.aspect_struct, advice.method);
     let kind = advice.kind.variant();
-    let invoke = match advice.kind {
-        AdviceKind::Before => quote! {
-            self.aspect.#method(join_point);
-            next()
-        },
-        AdviceKind::AfterReturning => quote! {
-            let __spring_result = next();
-            if __spring_result.is_ok() {
-                self.aspect.#method(join_point);
-            }
-            __spring_result
-        },
-        AdviceKind::AfterThrowing => quote! {
-            match next() {
-                Ok(__spring_value) => Ok(__spring_value),
-                Err(__spring_error) => {
-                    self.aspect.#method(join_point, &__spring_error);
-                    Err(__spring_error)
+
+    if advice.is_async {
+        let invoke = match advice.kind {
+            AdviceKind::Before => quote! {
+                self.aspect.#method(join_point).await;
+                next().await
+            },
+            AdviceKind::AfterReturning => quote! {
+                let __spring_result = next().await;
+                if __spring_result.is_ok() {
+                    self.aspect.#method(join_point).await;
                 }
-            }
-        },
-        AdviceKind::After => quote! {
-            let __spring_result = next();
-            self.aspect.#method(join_point);
-            __spring_result
-        },
-        AdviceKind::Around => quote! {
-            let __spring_pjp = ::spring::aop::ProceedingJoinPoint::new(join_point, next);
-            self.aspect.#method(&__spring_pjp)
-        },
-    };
-
-    quote! {
-        struct #adapter {
-            aspect: std::sync::Arc<#aspect_path>,
-            pointcut: &'static str,
-            order: i32,
-        }
-
-        impl #adapter {
-            fn new(
+                __spring_result
+            },
+            AdviceKind::AfterThrowing => quote! {
+                match next().await {
+                    Ok(__spring_value) => Ok(__spring_value),
+                    Err(__spring_error) => {
+                        self.aspect.#method(join_point, &__spring_error).await;
+                        Err(__spring_error)
+                    }
+                }
+            },
+            AdviceKind::After => quote! {
+                let __spring_result = next().await;
+                self.aspect.#method(join_point).await;
+                __spring_result
+            },
+            AdviceKind::Around => quote! {
+                let __spring_pjp = ::spring::aop::AsyncProceedingJoinPoint::new(join_point, next);
+                self.aspect.#method(&__spring_pjp).await
+            },
+        };
+        quote! {
+            struct #adapter {
                 aspect: std::sync::Arc<#aspect_path>,
                 pointcut: &'static str,
                 order: i32,
-            ) -> Self {
-                Self { aspect, pointcut, order }
+            }
+
+            impl #adapter {
+                fn new(
+                    aspect: std::sync::Arc<#aspect_path>,
+                    pointcut: &'static str,
+                    order: i32,
+                ) -> Self {
+                    Self { aspect, pointcut, order }
+                }
+            }
+
+            impl ::spring::aop::AsyncAdvice for #adapter {
+                fn name(&self) -> &str {
+                    #name
+                }
+
+                fn kind(&self) -> ::spring::aop::AdviceKind {
+                    ::spring::aop::AdviceKind::#kind
+                }
+
+                fn pointcut(&self) -> &str {
+                    self.pointcut
+                }
+
+                fn order(&self) -> i32 {
+                    self.order
+                }
+
+                fn invoke<'a>(
+                    &'a self,
+                    join_point: &'a ::spring::aop::JoinPoint,
+                    next: &'a ::spring::aop::AsyncProceedFn<'a>,
+                ) -> ::spring::async_rt::BoxFuture<'a, ::spring::SpringResult<::spring::aop::BoxedValue>> {
+                    Box::pin(async move {
+                        #invoke
+                    })
+                }
             }
         }
-
-        impl ::spring::aop::Advice for #adapter {
-            fn name(&self) -> &str {
-                #name
+    } else {
+        let invoke = match advice.kind {
+            AdviceKind::Before => quote! {
+                self.aspect.#method(join_point);
+                next()
+            },
+            AdviceKind::AfterReturning => quote! {
+                let __spring_result = next();
+                if __spring_result.is_ok() {
+                    self.aspect.#method(join_point);
+                }
+                __spring_result
+            },
+            AdviceKind::AfterThrowing => quote! {
+                match next() {
+                    Ok(__spring_value) => Ok(__spring_value),
+                    Err(__spring_error) => {
+                        self.aspect.#method(join_point, &__spring_error);
+                        Err(__spring_error)
+                    }
+                }
+            },
+            AdviceKind::After => quote! {
+                let __spring_result = next();
+                self.aspect.#method(join_point);
+                __spring_result
+            },
+            AdviceKind::Around => quote! {
+                let __spring_pjp = ::spring::aop::ProceedingJoinPoint::new(join_point, next);
+                self.aspect.#method(&__spring_pjp)
+            },
+        };
+        quote! {
+            struct #adapter {
+                aspect: std::sync::Arc<#aspect_path>,
+                pointcut: &'static str,
+                order: i32,
             }
 
-            fn kind(&self) -> ::spring::aop::AdviceKind {
-                ::spring::aop::AdviceKind::#kind
+            impl #adapter {
+                fn new(
+                    aspect: std::sync::Arc<#aspect_path>,
+                    pointcut: &'static str,
+                    order: i32,
+                ) -> Self {
+                    Self { aspect, pointcut, order }
+                }
             }
 
-            fn pointcut(&self) -> &str {
-                self.pointcut
-            }
+            impl ::spring::aop::Advice for #adapter {
+                fn name(&self) -> &str {
+                    #name
+                }
 
-            fn order(&self) -> i32 {
-                self.order
-            }
+                fn kind(&self) -> ::spring::aop::AdviceKind {
+                    ::spring::aop::AdviceKind::#kind
+                }
 
-            fn invoke(
-                &self,
-                join_point: &::spring::aop::JoinPoint,
-                next: &::spring::aop::ProceedFn<'_>,
-            ) -> ::spring::SpringResult<::spring::aop::BoxedValue> {
-                #invoke
+                fn pointcut(&self) -> &str {
+                    self.pointcut
+                }
+
+                fn order(&self) -> i32 {
+                    self.order
+                }
+
+                fn invoke(
+                    &self,
+                    join_point: &::spring::aop::JoinPoint,
+                    next: &::spring::aop::ProceedFn<'_>,
+                ) -> ::spring::SpringResult<::spring::aop::BoxedValue> {
+                    #invoke
+                }
             }
         }
     }
@@ -243,6 +322,7 @@ fn render_proxy(bean: &Bean, resolved: &ResolvedModel) -> TokenStream {
         pub struct #proxy {
             target: std::sync::Arc<#struct_path>,
             chain: ::spring::aop::AdviceChain,
+            async_chain: ::spring::aop::AsyncAdviceChain,
         }
 
         #(#trait_impls)*
@@ -267,6 +347,14 @@ fn render_trait_impl(
         .get(&trait_use.name)
         .cloned()
         .unwrap_or_default();
+    // `#[async_trait]` traits are already desugared into boxed futures by the
+    // macro, so the proxy impl must go through the same transform; plain
+    // impls keep the unannotated form.
+    let impl_attr = if trait_model.methods.iter().any(|method| method.is_async) {
+        quote! { #[::spring::async_trait] }
+    } else {
+        quote! {}
+    };
 
     let methods: Vec<TokenStream> = trait_model
         .methods
@@ -284,35 +372,91 @@ fn render_trait_impl(
                         }
                     };
                 };
+                if method.is_async {
+                    // The advice chain runs the boxed target future when the
+                    // returned future is awaited. The non-`move` async block
+                    // borrows the proxy method's parameters so the closure
+                    // stays `Fn`; the borrows all live within the awaited
+                    // method body.
+                    quote! {
+                        #sig {
+                            let __spring_join_point = ::spring::aop::JoinPoint::new(
+                                #bean_name,
+                                #struct_name,
+                                Some(#trait_name),
+                                #method_name,
+                                vec![#(format!("{:?}", #arg_names)),*],
+                            );
+                            let __spring_next = || {
+                                let __spring_future: ::spring::async_rt::BoxFuture<
+                                    '_,
+                                    ::spring::SpringResult<::spring::aop::BoxedValue>,
+                                > = Box::pin(async {
+                                    let __spring_value: ::spring::SpringResult<#inner> =
+                                        <#struct_path as #trait_path>::#method_ident(
+                                            self.target.as_ref()
+                                            #(, #arg_names)*
+                                        )
+                                        .await;
+                                    Ok(Box::new(__spring_value) as ::spring::aop::BoxedValue)
+                                });
+                                __spring_future
+                            };
+                            match self.async_chain.invoke(&__spring_join_point, &__spring_next).await {
+                                Ok(__spring_value) => {
+                                    match __spring_value.downcast::<::spring::SpringResult<#inner>>() {
+                                        Ok(__spring_value) => *__spring_value,
+                                        Err(_) => Err(::spring::SpringError::aop(format!(
+                                            "AOP result type mismatch for {}::{}",
+                                            #trait_name, #method_name
+                                        ))),
+                                    }
+                                }
+                                Err(__spring_error) => Err(__spring_error),
+                            }
+                        }
+                    }
+                } else {
+                    quote! {
+                        #sig {
+                            let __spring_join_point = ::spring::aop::JoinPoint::new(
+                                #bean_name,
+                                #struct_name,
+                                Some(#trait_name),
+                                #method_name,
+                                vec![#(format!("{:?}", #arg_names)),*],
+                            );
+                            let __spring_next = || -> ::spring::SpringResult<::spring::aop::BoxedValue> {
+                                let __spring_value: ::spring::SpringResult<#inner> =
+                                    <#struct_path as #trait_path>::#method_ident(
+                                        self.target.as_ref()
+                                        #(, #arg_names)*
+                                    );
+                                Ok(Box::new(__spring_value))
+                            };
+                            match self.chain.invoke(&__spring_join_point, &__spring_next) {
+                                Ok(__spring_value) => {
+                                    match __spring_value.downcast::<::spring::SpringResult<#inner>>() {
+                                        Ok(__spring_value) => *__spring_value,
+                                        Err(_) => Err(::spring::SpringError::aop(format!(
+                                            "AOP result type mismatch for {}::{}",
+                                            #trait_name, #method_name
+                                        ))),
+                                    }
+                                }
+                                Err(__spring_error) => Err(__spring_error),
+                            }
+                        }
+                    }
+                }
+            } else if method.is_async {
                 quote! {
                     #sig {
-                        let __spring_join_point = ::spring::aop::JoinPoint::new(
-                            #bean_name,
-                            #struct_name,
-                            Some(#trait_name),
-                            #method_name,
-                            vec![#(format!("{:?}", #arg_names)),*],
-                        );
-                        let __spring_next = || -> ::spring::SpringResult<::spring::aop::BoxedValue> {
-                            let __spring_value: ::spring::SpringResult<#inner> =
-                                <#struct_path as #trait_path>::#method_ident(
-                                    self.target.as_ref()
-                                    #(, #arg_names)*
-                                );
-                            Ok(Box::new(__spring_value))
-                        };
-                        match self.chain.invoke(&__spring_join_point, &__spring_next) {
-                            Ok(__spring_value) => {
-                                match __spring_value.downcast::<::spring::SpringResult<#inner>>() {
-                                    Ok(__spring_value) => *__spring_value,
-                                    Err(_) => Err(::spring::SpringError::aop(format!(
-                                        "AOP result type mismatch for {}::{}",
-                                        #trait_name, #method_name
-                                    ))),
-                                }
-                            }
-                            Err(__spring_error) => Err(__spring_error),
-                        }
+                        <#struct_path as #trait_path>::#method_ident(
+                            self.target.as_ref()
+                            #(, #arg_names)*
+                        )
+                        .await
                     }
                 }
             } else {
@@ -329,6 +473,7 @@ fn render_trait_impl(
         .collect();
 
     quote! {
+        #impl_attr
         impl #trait_path for #proxy {
             #(#methods)*
         }
@@ -758,33 +903,44 @@ fn render_factory(bean: &Bean, resolved: &ResolvedModel, factory_ident: &Ident) 
         }
     } else if bean.proxied {
         let proxy = format_ident!("{}", bean.effective_type_name);
-        let advices: Vec<TokenStream> = bean
-            .proxy_advices
-            .iter()
-            .map(|advice_index| {
-                let advice = &resolved.advices[*advice_index];
-                let adapter = advice_adapter_name(advice);
-                let aspect_path = &advice.aspect_path;
-                let aspect_bean = &advice.aspect_bean;
-                let pointcut = &advice.pointcut;
-                let order = advice.order;
-                quote! {
-                    std::sync::Arc::new(#adapter::new(
-                        ctx.require::<#aspect_path>(#aspect_bean)?,
-                        #pointcut,
-                        #order,
-                    )) as std::sync::Arc<dyn ::spring::aop::Advice>
-                }
-            })
-            .collect();
+        let mut sync_advices: Vec<TokenStream> = Vec::new();
+        let mut async_advices: Vec<TokenStream> = Vec::new();
+        for advice_index in &bean.proxy_advices {
+            let advice = &resolved.advices[*advice_index];
+            let adapter = advice_adapter_name(advice);
+            let aspect_path = &advice.aspect_path;
+            let aspect_bean = &advice.aspect_bean;
+            let pointcut = &advice.pointcut;
+            let order = advice.order;
+            let construction = quote! {
+                std::sync::Arc::new(#adapter::new(
+                    ctx.require::<#aspect_path>(#aspect_bean)?,
+                    #pointcut,
+                    #order,
+                ))
+            };
+            if advice.is_async {
+                async_advices.push(quote! {
+                    #construction as std::sync::Arc<dyn ::spring::aop::AsyncAdvice>
+                });
+            } else {
+                sync_advices.push(quote! {
+                    #construction as std::sync::Arc<dyn ::spring::aop::Advice>
+                });
+            }
+        }
         quote! {
             let __spring_target = std::sync::Arc::new(__spring_bean);
             let __spring_advices: Vec<std::sync::Arc<dyn ::spring::aop::Advice>> =
-                vec![#(#advices),*];
+                vec![#(#sync_advices),*];
             let __spring_chain = ::spring::aop::AdviceChain::new(__spring_advices);
+            let __spring_async_advices: Vec<std::sync::Arc<dyn ::spring::aop::AsyncAdvice>> =
+                vec![#(#async_advices),*];
+            let __spring_async_chain = ::spring::aop::AsyncAdviceChain::new(__spring_async_advices);
             let __spring_proxy = #proxy {
                 target: __spring_target,
                 chain: __spring_chain,
+                async_chain: __spring_async_chain,
             };
             let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
                 std::sync::Arc::new(__spring_proxy);

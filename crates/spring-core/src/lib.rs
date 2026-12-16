@@ -19,6 +19,9 @@ pub mod testing;
 
 pub use app::{SpringApplication, StartedApplication};
 pub use async_rt::BoxFuture;
+/// Re-exported so generated `impl` blocks for `#[async_trait]` traits can
+/// carry `#[::spring::async_trait]` without adding a direct dependency.
+pub use async_trait::async_trait;
 pub use bean::{AdviceInfo, BeanDefinition, BeanInstance, BeanRole, Scope, WiringInfo};
 pub use condition::{
     all, any, not, on_bean, on_missing_bean, on_profile, on_property, on_single_bean, when,
@@ -38,7 +41,10 @@ pub use testing::TestContext;
 
 /// The generated code walks [`spring::prelude`] so users only need one import.
 pub mod prelude {
-    pub use crate::aop::{Advice, AdviceChain, AdviceKind, JoinPoint, ProceedingJoinPoint};
+    pub use crate::aop::{
+        Advice, AdviceChain, AdviceKind, AsyncAdvice, AsyncAdviceChain, AsyncProceedFn,
+        AsyncProceedingJoinPoint, JoinPoint, ProceedingJoinPoint,
+    };
     pub use crate::async_rt::BoxFuture;
     pub use crate::bean::{AdviceInfo, BeanDefinition, BeanRole, Scope, WiringInfo};
     pub use crate::condition::{

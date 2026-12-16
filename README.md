@@ -346,7 +346,7 @@ cargo spring generate --metadata-output src/generated/beans.json
 | `#[after("Pointcut")]` | `fn(&self, &JoinPoint)`，无论成功失败都调用 |
 | `#[around("Pointcut")]` | `fn(&self, &ProceedingJoinPoint<'_>) -> SpringResult<Box<dyn Any + Send + Sync>>` |
 
-通知方法必须是 `pub` 或 `pub(crate)`，接收 `&self`，同步且无泛型。`#[around]` 中 `pjp.proceed()` 只能调用一次。
+通知方法必须是 `pub` 或 `pub(crate)`，接收 `&self`，无泛型；可以是同步 `fn`，也可以是 `async fn`（异步通知）。`#[around]` 中 `pjp.proceed()` 只能调用一次。
 
 pointcut 支持：
 
@@ -370,6 +370,28 @@ pub(crate) fn around(
     Ok(result)
 }
 ```
+
+**异步 AOP**：`#[async_trait]` trait 的 `async fn` 方法可以被通知——同步方法走同步通知链，异步方法走异步通知链。通知与目标方法的异步性必须一致（代码生成期静态校验，不一致报 `E0034`），异步 `#[around]` 收到 `&AsyncProceedingJoinPoint<'_>` 并 `pjp.proceed_async().await`：
+
+```rust
+#[aspect(order = 5)]
+pub struct AsyncTimingAspect;
+
+impl AsyncTimingAspect {
+    #[around("AsyncUserRepo.find_delayed")]
+    pub(crate) async fn around(
+        &self,
+        pjp: &AsyncProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        let started = std::time::Instant::now();
+        let result = pjp.proceed_async().await?;
+        println!("took {:?}", started.elapsed());
+        Ok(result)
+    }
+}
+```
+
+约束：异步 trait 必须标注 `#[async_trait]`（原生 `async fn` trait 不是 dyn-safe，无法作为 `Arc<dyn Trait>` 注入）；`#[async_trait(?Send)]` 不支持。
 
 ---
 

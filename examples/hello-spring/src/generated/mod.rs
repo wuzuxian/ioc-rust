@@ -93,6 +93,7 @@ impl ::spring::aop::Advice for __SpringAdvice1_logging_aspect_around_greet {
 pub struct GreetingServiceImplProxy {
     target: std::sync::Arc<crate::beans::GreetingServiceImpl>,
     chain: ::spring::aop::AdviceChain,
+    async_chain: ::spring::aop::AsyncAdviceChain,
 }
 impl crate::beans::GreetingService for GreetingServiceImplProxy {
     fn greet(&self, greeting: &str) -> ::spring::SpringResult<String> {
@@ -139,9 +140,8 @@ fn __spring_factory_0(
             let __spring_dependency: std::sync::Arc<
                 ::greeting_lib::repository::InMemoryGreetingRepository,
             > = ctx.require("inMemoryGreetingRepository")?;
-            let __spring_dependency: std::sync::Arc<
-                dyn ::greeting_lib::repository::GreetingRepository,
-            > = __spring_dependency;
+            let __spring_dependency: std::sync::Arc<dyn ::greeting_lib::GreetingRepository> =
+                __spring_dependency;
             __spring_dependency
         },
         prefix: ctx
@@ -166,9 +166,12 @@ fn __spring_factory_0(
         )) as std::sync::Arc<dyn ::spring::aop::Advice>,
     ];
     let __spring_chain = ::spring::aop::AdviceChain::new(__spring_advices);
+    let __spring_async_advices: Vec<std::sync::Arc<dyn ::spring::aop::AsyncAdvice>> = vec![];
+    let __spring_async_chain = ::spring::aop::AsyncAdviceChain::new(__spring_async_advices);
     let __spring_proxy = GreetingServiceImplProxy {
         target: __spring_target,
         chain: __spring_chain,
+        async_chain: __spring_async_chain,
     };
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
         std::sync::Arc::new(__spring_proxy);
@@ -181,9 +184,8 @@ fn __spring_factory_1(
         let __spring_dependency: std::sync::Arc<
             ::greeting_lib::repository::InMemoryGreetingRepository,
         > = ctx.require("inMemoryGreetingRepository")?;
-        let __spring_dependency: std::sync::Arc<
-            dyn ::greeting_lib::repository::GreetingRepository,
-        > = __spring_dependency;
+        let __spring_dependency: std::sync::Arc<dyn ::greeting_lib::GreetingRepository> =
+            __spring_dependency;
         __spring_dependency
     });
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =

@@ -20,6 +20,8 @@ pub struct AdvicePlan {
     pub kind: AdviceKind,
     pub pointcut: String,
     pub order: i32,
+    /// `async fn` advice; matched pairs must agree on asyncness (E0034).
+    pub is_async: bool,
     pub params: Vec<Type>,
     pub output: ReturnType,
     pub source: SourceRef,
@@ -433,6 +435,10 @@ fn rewrite_known_types(model: &mut Model, imports: &ImportedPackages) {
             }
         }
     }
+    // Precedence: framework names, then locally defined types, then plain
+    // `use` imports — a local definition beats an imported one with the same
+    // name because the crate-qualified path is always correct.
+    paths.extend(model.use_imports.clone());
     paths.extend(model.type_paths.clone());
     let rewriter = TypeRewriter { paths };
     for bean in &mut model.beans {
@@ -500,6 +506,10 @@ fn framework_path(name: &str) -> Option<&'static str> {
         "AdviceKind" => Some("::spring::aop::AdviceKind"),
         "BoxedValue" => Some("::spring::aop::BoxedValue"),
         "ProceedFn" => Some("::spring::aop::ProceedFn"),
+        "AsyncProceedFn" => Some("::spring::aop::AsyncProceedFn"),
+        "AsyncAdvice" => Some("::spring::aop::AsyncAdvice"),
+        "AsyncAdviceChain" => Some("::spring::aop::AsyncAdviceChain"),
+        "AsyncProceedingJoinPoint" => Some("::spring::aop::AsyncProceedingJoinPoint"),
         "RouteTable" => Some("::spring_web::RouteTable"),
         "RouteDef" => Some("::spring_web::RouteDef"),
         "HttpServerProperties" => Some("::spring_web::HttpServerProperties"),
@@ -625,6 +635,7 @@ fn plan_aop(model: &mut Model) -> Vec<AdvicePlan> {
                 kind: advice.kind,
                 pointcut: advice.pointcut.clone(),
                 order: advice.order,
+                is_async: advice.is_async,
                 params: advice.params.clone(),
                 output: advice.output.clone(),
                 source: advice.source.clone(),
@@ -708,6 +719,30 @@ fn plan_aop(model: &mut Model) -> Vec<AdvicePlan> {
                         );
                         continue;
                     }
+                    // Sync methods run through the sync advice chain, async
+                    // methods through the async one; bridging the two would
+                    // need `block_on` on a worker thread, so mismatched pairs
+                    // are rejected up front with the exact fix named.
+                    if advice.is_async != method.is_async {
+                        model.diagnostics.push(
+                            Diagnostic::error(
+                                "E0034",
+                                format!(
+                                    "advice `{}::{}` is {} but `{}.{}` is {}; an {} advice is required to wrap an {} method",
+                                    advice.aspect_struct,
+                                    advice.method,
+                                    if advice.is_async { "async" } else { "synchronous" },
+                                    trait_use.name,
+                                    method_name,
+                                    if method.is_async { "async" } else { "synchronous" },
+                                    if method.is_async { "async" } else { "synchronous" },
+                                    if method.is_async { "async" } else { "synchronous" },
+                                ),
+                            )
+                            .at(&method.source),
+                        );
+                        continue;
+                    }
 
                     bean.advised_methods
                         .entry(trait_use.name.clone())
@@ -777,9 +812,10 @@ fn validate_advices(advices: &[AdvicePlan], diagnostics: &mut Vec<Diagnostic>) {
             continue;
         }
 
-        let first_expected = match advice.kind {
-            AdviceKind::Around => "ProceedingJoinPoint",
-            _ => "JoinPoint",
+        let first_expected = match (advice.kind, advice.is_async) {
+            (AdviceKind::Around, true) => "AsyncProceedingJoinPoint",
+            (AdviceKind::Around, false) => "ProceedingJoinPoint",
+            (_, _) => "JoinPoint",
         };
         if reference_last_ident(&advice.params[0]).as_deref() != Some(first_expected) {
             diagnostics.push(

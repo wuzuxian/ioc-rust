@@ -2182,7 +2182,7 @@ impl EchoController {
 }
 
 #[test]
-fn async_advice_is_still_rejected() {
+fn async_advice_on_sync_method_is_rejected_as_a_pairing_error() {
     let source = r#"
 use spring::prelude::*;
 
@@ -2209,5 +2209,143 @@ impl LoggingAspect {
 "#;
     let directory = project(source);
     let outcome = outcome(&directory);
-    assert_error(&outcome, "E0030");
+    assert_error(&outcome, "E0034");
+}
+
+#[test]
+fn async_trait_without_async_trait_attribute_stays_unsupported() {
+    let source = r#"
+use spring::prelude::*;
+
+pub trait AsyncRepo: Send + Sync {
+    async fn load(&self, id: u64) -> SpringResult<String>;
+}
+
+#[service(name = "repo")]
+pub struct MemoryRepo;
+
+impl AsyncRepo for MemoryRepo {
+    async fn load(&self, _id: u64) -> SpringResult<String> {
+        Ok("x".to_string())
+    }
+}
+
+#[aspect]
+pub struct LoggingAspect;
+
+impl LoggingAspect {
+    #[before("AsyncRepo.load")]
+    pub(crate) fn before(&self, _jp: &JoinPoint) {}
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert_error(&outcome, "E0200");
+}
+
+#[test]
+fn sync_advice_on_async_method_is_rejected_as_a_pairing_error() {
+    let source = r#"
+use spring::prelude::*;
+
+#[async_trait::async_trait]
+pub trait AsyncRepo: Send + Sync {
+    async fn load(&self, id: u64) -> SpringResult<String>;
+}
+
+#[service(name = "repo")]
+pub struct MemoryRepo;
+
+#[async_trait::async_trait]
+impl AsyncRepo for MemoryRepo {
+    async fn load(&self, _id: u64) -> SpringResult<String> {
+        Ok("x".to_string())
+    }
+}
+
+#[aspect]
+pub struct LoggingAspect;
+
+impl LoggingAspect {
+    #[before("AsyncRepo.load")]
+    pub(crate) fn before(&self, _jp: &JoinPoint) {}
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert_error(&outcome, "E0034");
+}
+
+#[test]
+fn async_around_advice_proxies_async_trait_with_async_chain() {
+    let source = r#"
+use spring::prelude::*;
+
+#[async_trait::async_trait]
+pub trait AsyncRepo: Send + Sync {
+    async fn load(&self, id: u64) -> SpringResult<String>;
+    async fn exists(&self, id: u64) -> SpringResult<bool>;
+}
+
+#[service(name = "repo")]
+pub struct MemoryRepo;
+
+#[async_trait::async_trait]
+impl AsyncRepo for MemoryRepo {
+    async fn load(&self, _id: u64) -> SpringResult<String> {
+        Ok("value".to_string())
+    }
+    async fn exists(&self, _id: u64) -> SpringResult<bool> {
+        Ok(true)
+    }
+}
+
+#[aspect(order = 1)]
+pub struct TimingAspect;
+
+impl TimingAspect {
+    #[around("AsyncRepo.load")]
+    pub(crate) async fn around(
+        &self,
+        pjp: &AsyncProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        let result = pjp.proceed_async().await?;
+        Ok(result)
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+
+    // The proxy impl is desugared by the re-exported async_trait attribute.
+    assert!(code.contains("#[::spring::async_trait]"), "{code}");
+    // The advised async method runs through the async chain.
+    assert!(
+        code.contains("self.async_chain.invoke(&__spring_join_point,&__spring_next).await"),
+        "{code}"
+    );
+    // The unadvised async method stays a passthrough.
+    assert!(
+        code.contains("exists(self.target.as_ref(),id).await"),
+        "{code}"
+    );
+    // The factory wires both chains; the async adapter lands in the async one.
+    assert!(
+        code.contains("::spring::aop::AsyncAdviceChain::new(__spring_async_advices)"),
+        "{code}"
+    );
+    assert!(
+        code.contains("asstd::sync::Arc<dyn::spring::aop::AsyncAdvice>"),
+        "{code}"
+    );
+    // Advice metadata still records the advice for the dashboard.
+    assert_eq!(outcome.aspects.len(), 1);
+    let metadata = outcome.metadata.expect("metadata should be generated");
+    assert!(metadata.contains("TimingAspect"), "{metadata}");
 }

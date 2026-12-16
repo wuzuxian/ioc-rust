@@ -123,7 +123,9 @@ impl InfraConfig {
 ## AOP
 
 - `#[aspect(order = N)]` + `#[before|after_returning|after_throwing|after|around("Pointcut")]`。
-- 只对实现了**本地 trait** 的 Bean 生效；被通知的方法必须返回 `SpringResult<T>`；方法不能泛型、async、`&mut self` 或返回借用值。
+- 只对实现了**本地 trait** 的 Bean 生效；被通知的方法必须返回 `SpringResult<T>`；方法不能泛型、`&mut self` 或返回借用值。
+- 通知可以是同步 `fn`，也可以是 `async fn`：同步方法走同步通知链，异步方法走异步通知链；两者的异步性必须一致（生成期校验 `E0034`）。异步 `#[around]` 收 `&AsyncProceedingJoinPoint<'_>`，用 `pjp.proceed_async().await`。
+- 被代理的 trait 若含 `async fn`，必须标注 `#[async_trait]`（原生 RPITIT 不是 dyn-safe；`?Send` 不支持）。代理 impl 自动挂 `#[::spring::async_trait]`。
 - pointcut：`*`、`GreetingService.greet`、`beanName.*`、`Impl.greet`、`execution(* GreetingService.*(..))`，可用 `||` 连接。
 - 代理类型在生成文件里可见（`XxxProxy`），必须按 trait 注入。
 
@@ -136,7 +138,8 @@ impl InfraConfig {
 | `E0220` | 按名注入找不到 Bean（或库未导出该 Bean） |
 | `E0221` / `E0222` | 找不到实现该 trait / 该类型的 Bean |
 | `E0228` | 多个候选无法抉择：加 `#[primary]` 或 `#[inject(bean = "x")]` |
-| `E0230` | 生成期检测到循环依赖（当前不支持打破） |
+| `E0034` | 通知与被通知方法的异步性不一致（同步/异步通知链不桥接；把通知改成 `async fn` 或目标改同步） |
+| `E0230` | 生成期检测到循环依赖（构造期真环；`Lazy<T>` 边可解全 lazy 环） |
 | `E0250` / `E0251` / `E0252` | 集合注入的条目/通配符/限定符错误 |
 | `E0401` | `#[pre_destroy]` 签名/可见性错误（必须 `&self`） |
 | `E0402` / `E0403` | Runner/Server Bean 被代理或非单例 |
@@ -177,7 +180,7 @@ cargo spring generate --manifest-path examples/hello-spring/Cargo.toml --report 
 ## 已知限制
 
 - 循环依赖：构造期真环生成期报 `E0230`；`Lazy<T>` 注入边不进创建图，全 lazy 环由 refresh 末尾的填充步骤解开。
-- AOP 仅限本地 trait 的同步方法（async 通知 `E0030`、含 async 方法的 trait `W0004`）；`#[bean]` 产出的 Bean 不参与代理。
+- AOP 对本地 trait 生效，同步与 `#[async_trait]` 异步方法都支持（通知与方法异步性需一致，`E0034`）；`#[bean]` 产出的 Bean 不参与代理。
 - 异步：所有 async 逻辑跑在同一个共享 runtime 上；`#[bean]` 方法返回 trait object 仍不允许（`E0411`），async Server/Runner 需以 stereotype 结构体实现；`AsyncMiddleware`（异步中间件链）暂缺，同步中间件包 async handler 时走 `spawn_blocking` 桥。
 - 条件没有 `expr:` 表达式引擎，用 `#[conditional]` 内置条件或 `FnCondition`。
 - YAML 配置需 `spring` 的 `yaml` feature（默认关）；日志可接 `tracing`（`tracing` feature 门控，EventBus 事件镜像并透传 wiring 字段）；装配决策已进运行时（`/api/wiring`、`BeanEvent.owner/candidates/selected`）。
