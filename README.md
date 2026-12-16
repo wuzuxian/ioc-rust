@@ -19,6 +19,7 @@
   - 字段注入、构造器注入、按类型/按 Bean 名限定注入
   - `Option<Arc<T>>` 可选依赖
   - 集合注入：`Vec<Arc<T>>` / `HashMap<String, Arc<T>>`，支持 `auth,*,c?` 排序与过滤
+  - `#[bean]` 工厂方法：配置类导出第三方类型或子 Bean，自动生成定义与访问器
   - 构造器参数可绑定配置：`#[autowired(value(host = "redis.host", default = "localhost"))]`
   - 线程安全的单例创建、并发等待、循环依赖静态与运行时检测
   - `#[post_construct]` 初始化回调与 `#[pre_destroy]` 销毁回调（按创建逆序执行）
@@ -284,7 +285,7 @@ cargo spring generate --metadata-output src/generated/beans.json
 | 注解 | 作用 |
 | --- | --- |
 | `#[component]` / `#[service]` / `#[repository]` / `#[controller]` | 声明组件 Bean；目前只是角色元数据，`controller` 不附带 MVC 路由 |
-| `#[configuration]` | 配置类/普通组件；常与 `#[config_properties]` 连用 |
+| `#[configuration]` | 配置类；可用 `#[bean]` 方法导出子 Bean，常与 `#[config_properties]` 连用 |
 | `#[config_properties(prefix = "app")]` | 用 serde 将 `app` 子树绑定到整个结构体；可单独作为 Bean 声明 |
 | `#[aspect]` | 声明切面 Bean，扫描类中的通知方法 |
 | `#[scope("prototype")]` 或 `#[service(scope = "prototype")]` | 作用域，默认 singleton |
@@ -304,6 +305,7 @@ cargo spring generate --metadata-output src/generated/beans.json
 | `#[value("key")]` | 注入配置；缺失时报错 |
 | `#[value("key", default = 8080)]` | 缺失时使用默认值，支持字符串/数字/布尔及普通 Rust 表达式 |
 | `#[autowired]` | 标注构造器；参数按类型注入（含集合类型） |
+| `#[bean]` / `#[bean(name = "x", lazy, primary, scope = "...")]` | 标在配置类的实例方法上，方法返回值注册为子 Bean；方法参数按类型注入。默认 Bean 名是方法名的驼峰形式（`connection_pool` → `connectionPool`） |
 | `#[autowired(value(p = "key", default = ...))]` | 把配置值绑定到构造器的具名参数。Rust 不允许属性宏出现在函数参数上，因此绑定写在构造器注解里 |
 | `#[post_construct]` | 构造完成、发布到容器前调用；支持 `()` 或返回可 `Display` 错误的 `Result` |
 
@@ -525,7 +527,7 @@ curl -X POST -H 'X-Spring-Dashboard: 1' http://127.0.0.1:8090/api/shutdown
 | --- | --- |
 | `@Component` / `@Service` / `@Repository` | `#[component]` / `#[service]` / `#[repository]` |
 | `@Configuration` | `#[configuration]` |
-| `@Bean` 方法 | 暂不支持；用带构造器的组件包装第三方类型 |
+| `@Bean` 方法 | `#[bean]` 实例方法（返回 `Arc<T>` 或 `SpringResult<Arc<T>>`） |
 | `@Autowired` 字段 | `#[inject]` |
 | `@Autowired` 构造器 | `#[autowired]` |
 | `@Qualifier("x")` | `#[inject(bean = "x")]` |
@@ -566,7 +568,9 @@ Rust 与 JVM 的运行时模型不同，以下限制是刻意保留的编译期�
    - 修改注解后必须重新生成；没有运行时动态发现。
    - 目前只支持单 crate root（存在 `src/main.rs` 时优先，否则 `src/lib.rs`），`src/bin`、`tests`、`examples` 不会扫描。
 5. **未覆盖的 Spring 能力**
-   - `@Bean` 工厂方法、BeanPostProcessor、条件装配、循环依赖代理、异步方法、Web MVC 均不在当前范围。
+   - BeanPostProcessor、条件装配、循环依赖代理、异步方法、Web MVC 均不在当前范围。
+   - `#[bean]` 产出的 Bean 只按具体类型或 Bean 名注入，不参与 AOP 代理，也不能声明为 trait 对象。
+   - 配置类自身不能被 AOP 代理（生成期 `E0414`）；`#[bean]` 返回的第三方类型建议写全路径，否则生成期给 `W0201` 提示。
    - `Runner` / `Server` Bean 必须是单例且不能被 AOP 代理（生成期分别报 `E0402` / `E0403`）。
    - `#[controller]` 目前只是角色标记，不生成路由。
 
@@ -612,6 +616,7 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 - 单例并发创建、prototype、lazy、失败缓存、`primary`、循环依赖
 - 生命周期：销毁逆序、销毁失败不阻塞、关闭幂等、Runner 顺序与失败回收、Server 并行启动与 Ready 屏障、根上下文取消与注入、`run()` 阻塞语义
 - 注入：集合排序（显式顺序、`*` 通配、`name?`、缺省按名排序）、Map 收集、集合限定符与未知条目的诊断、构造器参数配置绑定
+- 工厂方法：`#[bean]` 生成定义与访问器、父 Beans 依赖、`SpringResult` 返回值、命名冲突、非配置类/非 `Arc` 返回值/无 `&self`/被代理父类的诊断
 - 配置：`property()` 最低优先级、环境变量覆盖、`definitions_override()` 按名替换、`TestContext` 构建
 - AOP pointcut、通知链顺序、`ProceedingJoinPoint::proceed` 单次约束
 - Dashboard HTTP API：Bean 状态、实例化、刷新、404、配置脱敏、CSRF 头、SPA 页面
@@ -622,8 +627,8 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 
 ## 后续方向
 
-- `#[bean]` 工厂方法（第三方类型）
-- 配置值构造器参数、条件装配与 profile 条件
+- 条件装配与 profile 条件
+- 配置优先级补全（CLI 参数、多 profile、JSON/properties 格式）
 - 更完整的 AspectJ pointcut / advice 参数绑定
 - 增量生成、文件监听、构建脚本集成
 - Dashboard 多实例聚合、调用耗时指标、鉴权

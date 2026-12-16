@@ -947,3 +947,212 @@ impl RedisClient {
     let directory = project(source);
     assert_error(&outcome(&directory), "E0405");
 }
+
+const BEAN_METHOD_SOURCE: &str = r#"
+use spring::prelude::*;
+
+pub struct ConnectionPool {
+    pub size: u32,
+}
+
+pub struct AuditSink;
+
+#[service]
+pub struct Repository;
+
+#[configuration]
+pub struct InfraConfig {
+    #[value("infra.pool-size", default = 4)]
+    pub(crate) pool_size: u32,
+}
+
+impl InfraConfig {
+    #[bean(primary)]
+    pub(crate) fn connection_pool(&self, repository: Arc<Repository>) -> Arc<ConnectionPool> {
+        let _ = repository;
+        Arc::new(ConnectionPool { size: self.pool_size })
+    }
+
+    #[bean(name = "auditSink", lazy)]
+    pub(crate) fn audit(&self) -> SpringResult<Arc<AuditSink>> {
+        Ok(Arc::new(AuditSink))
+    }
+}
+
+#[service]
+pub struct Consumer {
+    #[inject]
+    pub(crate) pool: Arc<ConnectionPool>,
+}
+"#;
+
+#[test]
+fn bean_methods_become_definitions_owned_by_their_configuration() {
+    let directory = project(BEAN_METHOD_SOURCE);
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+
+    let pool = outcome
+        .beans
+        .iter()
+        .find(|bean| bean.name == "connectionPool")
+        .expect("connectionPool should be generated");
+    assert_eq!(pool.struct_name, "ConnectionPool");
+    assert!(
+        pool.dependencies.contains(&"infraConfig".to_string()),
+        "{pool:?}"
+    );
+    assert!(
+        pool.dependencies.contains(&"repository".to_string()),
+        "{pool:?}"
+    );
+
+    let audit = outcome
+        .beans
+        .iter()
+        .find(|bean| bean.name == "auditSink")
+        .expect("named bean method should be generated");
+    assert_eq!(audit.struct_name, "AuditSink");
+
+    let code = compact(&outcome.code.expect("code should be generated"));
+    assert!(code.contains("ctx.require(\"infraConfig\")"), "{code}");
+    assert!(code.contains(".connection_pool("), "{code}");
+    assert!(
+        code.contains("SpringError::bean_creation(\"auditSink\""),
+        "{code}"
+    );
+    assert!(code.contains("pubfnget_connection_pool("), "{code}");
+    assert!(code.contains("pubfnget_audit_sink("), "{code}");
+    // The product is injected by its concrete type.
+    assert!(code.contains("ctx.require(\"connectionPool\")"), "{code}");
+}
+
+#[test]
+fn bean_method_requires_a_configuration_parent() {
+    let source = r#"
+use spring::prelude::*;
+
+pub struct Pool;
+
+#[service]
+pub struct Plain;
+
+impl Plain {
+    #[bean]
+    pub(crate) fn pool(&self) -> Arc<Pool> {
+        Arc::new(Pool)
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0413");
+}
+
+#[test]
+fn bean_method_must_return_arc() {
+    let source = r#"
+use spring::prelude::*;
+
+pub struct Pool;
+
+#[configuration]
+pub struct Config;
+
+impl Config {
+    #[bean]
+    pub(crate) fn pool(&self) -> Pool {
+        Pool
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0411");
+}
+
+#[test]
+fn bean_method_must_take_shared_self() {
+    let source = r#"
+use spring::prelude::*;
+
+pub struct Pool;
+
+#[configuration]
+pub struct Config;
+
+impl Config {
+    #[bean]
+    pub(crate) fn pool() -> Arc<Pool> {
+        Arc::new(Pool)
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0410");
+}
+
+#[test]
+fn bean_method_name_collision_is_reported() {
+    let source = r#"
+use spring::prelude::*;
+
+pub struct Pool;
+
+#[configuration]
+pub struct Config;
+
+impl Config {
+    #[bean(name = "shared")]
+    pub(crate) fn pool(&self) -> Arc<Pool> {
+        Arc::new(Pool)
+    }
+}
+
+#[service(name = "shared")]
+pub struct Other;
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0033");
+}
+
+#[test]
+fn bean_method_on_proxied_configuration_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+pub trait Ping: Send + Sync {
+    fn ping(&self) -> SpringResult<()>;
+}
+
+pub struct Pool;
+
+#[configuration]
+pub struct Config;
+
+impl Config {
+    #[bean]
+    pub(crate) fn pool(&self) -> Arc<Pool> {
+        Arc::new(Pool)
+    }
+}
+
+impl Ping for Config {
+    fn ping(&self) -> SpringResult<()> {
+        Ok(())
+    }
+}
+
+#[aspect]
+pub struct Tracer;
+
+impl Tracer {
+    #[before("Ping.ping")]
+    pub(crate) fn before(&self, _jp: &JoinPoint) {}
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0414");
+}

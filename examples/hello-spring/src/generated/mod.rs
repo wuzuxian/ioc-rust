@@ -319,6 +319,62 @@ fn __spring_factory_12(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
+fn __spring_factory_13(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::InfraConfig {
+        pool_size: ctx.config().get_or_json::<u32>("infra.pool-size", "4")?,
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_14(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::PoolReporter {
+        pool: {
+            let __spring_dependency: std::sync::Arc<crate::beans::ConnectionPool> =
+                ctx.require("connectionPool")?;
+            let __spring_dependency: std::sync::Arc<crate::beans::ConnectionPool> =
+                __spring_dependency;
+            __spring_dependency
+        },
+        sink: {
+            let __spring_dependency: std::sync::Arc<crate::beans::AuditSink> =
+                ctx.require("auditSink")?;
+            let __spring_dependency: std::sync::Arc<crate::beans::AuditSink> = __spring_dependency;
+            __spring_dependency
+        },
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_15(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let __spring_parent: std::sync::Arc<crate::beans::InfraConfig> = ctx.require("infraConfig")?;
+    let __spring_bean = __spring_parent.connection_pool();
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> = __spring_bean;
+    Ok(__spring_instance)
+}
+fn __spring_factory_16(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let __spring_parent: std::sync::Arc<crate::beans::InfraConfig> = ctx.require("infraConfig")?;
+    let __spring_bean = match __spring_parent.audit_sink() {
+        Ok(__spring_bean) => __spring_bean,
+        Err(__spring_error) => {
+            return Err(::spring::SpringError::bean_creation(
+                "auditSink",
+                __spring_error.to_string(),
+            ));
+        }
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> = __spring_bean;
+    Ok(__spring_instance)
+}
 fn __spring_destroy_0(instance: &::spring::BeanInstance) -> ::spring::SpringResult<()> {
     let bean = instance
         .downcast_ref::<GreetingServiceImplProxy>()
@@ -545,9 +601,65 @@ fn __spring_definition_12() -> ::spring::BeanDefinition {
     let builder = builder.config_keys(["retry.attempts", "retry.delay-ms"]);
     builder.factory(__spring_factory_12).build()
 }
+fn __spring_definition_13() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("infraConfig")
+        .type_name("InfraConfig")
+        .effective_type_name("InfraConfig")
+        .role(::spring::BeanRole::Configuration)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(13i32)
+        .type_id(std::any::TypeId::of::<crate::beans::InfraConfig>())
+        .source("src/beans.rs", 251u32);
+    let builder = builder.config_keys(["infra.pool-size"]);
+    builder.factory(__spring_factory_13).build()
+}
+fn __spring_definition_14() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("poolReporter")
+        .type_name("PoolReporter")
+        .effective_type_name("PoolReporter")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(14i32)
+        .type_id(std::any::TypeId::of::<crate::beans::PoolReporter>())
+        .source("src/beans.rs", 272u32);
+    let builder = builder.dependencies(["connectionPool", "auditSink"]);
+    builder.factory(__spring_factory_14).build()
+}
+fn __spring_definition_15() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("connectionPool")
+        .type_name("ConnectionPool")
+        .effective_type_name("ConnectionPool")
+        .role(::spring::BeanRole::Component)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(true)
+        .order(15i32)
+        .type_id(std::any::TypeId::of::<crate::beans::ConnectionPool>())
+        .source("src/beans.rs", 259u32);
+    let builder = builder.dependencies(["infraConfig"]);
+    builder.factory(__spring_factory_15).build()
+}
+fn __spring_definition_16() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("auditSink")
+        .type_name("AuditSink")
+        .effective_type_name("AuditSink")
+        .role(::spring::BeanRole::Component)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(16i32)
+        .type_id(std::any::TypeId::of::<crate::beans::AuditSink>())
+        .source("src/beans.rs", 266u32);
+    let builder = builder.dependencies(["infraConfig"]);
+    builder.factory(__spring_factory_16).build()
+}
 #[doc = r" Generated bean definitions. Register with `SpringApplication`."]
 pub fn definitions() -> Vec<::spring::BeanDefinition> {
-    let mut definitions = Vec::with_capacity(13usize);
+    let mut definitions = Vec::with_capacity(17usize);
     definitions.extend(::greeting_lib::generated::definitions());
     definitions.push(__spring_definition_0());
     definitions.push(__spring_definition_1());
@@ -562,6 +674,10 @@ pub fn definitions() -> Vec<::spring::BeanDefinition> {
     definitions.push(__spring_definition_10());
     definitions.push(__spring_definition_11());
     definitions.push(__spring_definition_12());
+    definitions.push(__spring_definition_13());
+    definitions.push(__spring_definition_14());
+    definitions.push(__spring_definition_15());
+    definitions.push(__spring_definition_16());
     definitions
 }
 pub fn get_greeting_service(
@@ -628,4 +744,24 @@ pub fn get_retry_policy(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::RetryPolicy>> {
     ctx.require::<crate::beans::RetryPolicy>("retryPolicy")
+}
+pub fn get_infra_config(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::InfraConfig>> {
+    ctx.require::<crate::beans::InfraConfig>("infraConfig")
+}
+pub fn get_pool_reporter(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::PoolReporter>> {
+    ctx.require::<crate::beans::PoolReporter>("poolReporter")
+}
+pub fn get_connection_pool(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::ConnectionPool>> {
+    ctx.require::<crate::beans::ConnectionPool>("connectionPool")
+}
+pub fn get_audit_sink(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::AuditSink>> {
+    ctx.require::<crate::beans::AuditSink>("auditSink")
 }

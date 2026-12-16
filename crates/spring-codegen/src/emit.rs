@@ -537,7 +537,12 @@ fn render_factory(bean: &Bean, resolved: &ResolvedModel, factory_ident: &Ident) 
         }
     });
 
-    let instance = if bean.proxied {
+    let instance = if bean.factory_method.is_some() {
+        quote! {
+            let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+                __spring_bean;
+        }
+    } else if bean.proxied {
         let proxy = format_ident!("{}", bean.effective_type_name);
         let advices: Vec<TokenStream> = bean
             .proxy_advices
@@ -622,6 +627,37 @@ fn render_construction(bean: &Bean, construction: &Construction) -> TokenStream 
             quote! {
                 let mut __spring_bean: #struct_path =
                     ctx.config().bind::<#struct_path>(#prefix)?;
+            }
+        }
+        Construction::BeanMethod {
+            parent,
+            parent_type,
+            method,
+            returns_result,
+            args,
+        } => {
+            let bean_name = &bean.name;
+            let parent_literal = LitStr::new(parent, Span::call_site());
+            if *returns_result {
+                quote! {
+                    let __spring_parent: std::sync::Arc<#parent_type> =
+                        ctx.require(#parent_literal)?;
+                    let __spring_bean = match __spring_parent.#method(#(#args),*) {
+                        Ok(__spring_bean) => __spring_bean,
+                        Err(__spring_error) => {
+                            return Err(::spring::SpringError::bean_creation(
+                                #bean_name,
+                                __spring_error.to_string(),
+                            ));
+                        }
+                    };
+                }
+            } else {
+                quote! {
+                    let __spring_parent: std::sync::Arc<#parent_type> =
+                        ctx.require(#parent_literal)?;
+                    let __spring_bean = __spring_parent.#method(#(#args),*);
+                }
             }
         }
     }

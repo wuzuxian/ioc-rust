@@ -35,6 +35,7 @@ pub fn resolve(mut model: Model, imports: ImportedPackages) -> ResolvedModel {
     let advices = plan_aop(&mut model);
     validate_advices(&advices, &mut model.diagnostics);
     validate_lifecycle_beans(&mut model);
+    validate_factory_methods(&mut model);
     resolve_dependencies(&mut model, &imports);
     detect_cycles(&mut model);
     validate_accessor_names(&mut model);
@@ -43,6 +44,34 @@ pub fn resolve(mut model: Model, imports: ImportedPackages) -> ResolvedModel {
         advices,
         imports,
     }
+}
+
+fn validate_factory_methods(model: &mut Model) {
+    let proxied: HashSet<String> = model
+        .beans
+        .iter()
+        .filter(|bean| bean.proxied)
+        .map(|bean| bean.name.clone())
+        .collect();
+    let mut diagnostics = Vec::new();
+    for bean in &model.beans {
+        let Some(factory) = &bean.factory_method else {
+            continue;
+        };
+        if proxied.contains(&factory.parent) {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0414",
+                    format!(
+                        "bean `{}` is produced by `{}`, which is proxied for AOP; a #[configuration] class cannot be proxied because the generated proxy does not expose its inherent methods",
+                        bean.name, factory.parent
+                    ),
+                )
+                .at(&bean.source),
+            );
+        }
+    }
+    model.diagnostics.extend(diagnostics);
 }
 
 fn validate_lifecycle_beans(model: &mut Model) {
@@ -792,9 +821,26 @@ impl<'a> DependencyResolver<'a> {
                 }
                 args.push(resolved.expression);
             }
-            Construction::Constructor {
-                method: constructor.method.clone(),
-                args,
+            if let Some(factory) = &bean.factory_method {
+                let parent_type = self
+                    .targets
+                    .iter()
+                    .find(|target| target.name == factory.parent)
+                    .map(|target| target.effective_path.clone())
+                    .unwrap_or_else(|| quote!(unreachable!("missing #[bean] parent definition")));
+                push_unique(&mut dependencies, factory.parent.clone());
+                Construction::BeanMethod {
+                    parent: factory.parent.clone(),
+                    parent_type,
+                    method: constructor.method.clone(),
+                    returns_result: factory.returns_result,
+                    args,
+                }
+            } else {
+                Construction::Constructor {
+                    method: constructor.method.clone(),
+                    args,
+                }
             }
         } else {
             match bean.kind {

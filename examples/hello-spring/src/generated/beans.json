@@ -267,6 +267,83 @@
       "struct_name": "RetryPolicy",
       "traits": [],
       "type_path": "beans::RetryPolicy"
+    },
+    {
+      "accessor": "generated::get_infra_config",
+      "config_keys": [
+        "infra.pool-size"
+      ],
+      "dependencies": [],
+      "effective_path": "beans::InfraConfig",
+      "lazy": false,
+      "name": "infraConfig",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "configuration",
+      "scope": "singleton",
+      "source": "src/beans.rs:251:12",
+      "struct_name": "InfraConfig",
+      "traits": [],
+      "type_path": "beans::InfraConfig"
+    },
+    {
+      "accessor": "generated::get_pool_reporter",
+      "config_keys": [],
+      "dependencies": [
+        "connectionPool",
+        "auditSink"
+      ],
+      "effective_path": "beans::PoolReporter",
+      "lazy": false,
+      "name": "poolReporter",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:272:12",
+      "struct_name": "PoolReporter",
+      "traits": [],
+      "type_path": "beans::PoolReporter"
+    },
+    {
+      "accessor": "generated::get_connection_pool",
+      "config_keys": [],
+      "dependencies": [
+        "infraConfig"
+      ],
+      "effective_path": "beans::ConnectionPool",
+      "lazy": false,
+      "name": "connectionPool",
+      "primary": true,
+      "proxied": false,
+      "public": true,
+      "role": "component",
+      "scope": "singleton",
+      "source": "src/beans.rs:259:19",
+      "struct_name": "ConnectionPool",
+      "traits": [],
+      "type_path": "beans::ConnectionPool"
+    },
+    {
+      "accessor": "generated::get_audit_sink",
+      "config_keys": [],
+      "dependencies": [
+        "infraConfig"
+      ],
+      "effective_path": "beans::AuditSink",
+      "lazy": false,
+      "name": "auditSink",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "component",
+      "scope": "singleton",
+      "source": "src/beans.rs:266:19",
+      "struct_name": "AuditSink",
+      "traits": [],
+      "type_path": "beans::AuditSink"
     }
   ],
   "definitions_path": "generated::definitions",

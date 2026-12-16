@@ -16,6 +16,9 @@ enabled = true
 [request]
 prefix = "req"
 
+[infra]
+pool-size = 8
+
 [retry]
 attempts = 5
 delay-ms = 100

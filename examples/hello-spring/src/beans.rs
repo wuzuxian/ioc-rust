@@ -239,3 +239,46 @@ impl RetryPolicy {
         Self { attempts, delay_ms }
     }
 }
+
+/// Third-party style type that the framework does not manage directly.
+pub struct ConnectionPool {
+    pub size: u32,
+}
+
+pub struct AuditSink;
+
+#[configuration]
+pub struct InfraConfig {
+    #[value("infra.pool-size", default = 4)]
+    pub(crate) pool_size: u32,
+}
+
+impl InfraConfig {
+    /// `#[bean]` exports a child bean; the configuration bean is its parent.
+    #[bean(primary)]
+    pub(crate) fn connection_pool(&self) -> Arc<ConnectionPool> {
+        Arc::new(ConnectionPool {
+            size: self.pool_size,
+        })
+    }
+
+    #[bean(name = "auditSink")]
+    pub(crate) fn audit_sink(&self) -> SpringResult<Arc<AuditSink>> {
+        Ok(Arc::new(AuditSink))
+    }
+}
+
+#[service]
+pub struct PoolReporter {
+    #[inject]
+    pub(crate) pool: Arc<ConnectionPool>,
+    #[inject(bean = "auditSink")]
+    pub(crate) sink: Arc<AuditSink>,
+}
+
+impl PoolReporter {
+    pub fn describe(&self) -> String {
+        let _ = &self.sink;
+        format!("connection pool holds {} connections", self.pool.size)
+    }
+}

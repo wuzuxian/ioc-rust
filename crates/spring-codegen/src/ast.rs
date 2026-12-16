@@ -140,6 +140,13 @@ pub struct Field {
     pub source: SourceRef,
 }
 
+/// A `#[bean]` factory method: the parent bean produces the child instance.
+#[derive(Clone, Debug)]
+pub struct FactoryMethod {
+    pub parent: String,
+    pub returns_result: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Param {
     pub ident: Option<String>,
@@ -215,6 +222,7 @@ pub struct Bean {
     pub constructor: Option<Constructor>,
     pub post_construct: Option<PostConstruct>,
     pub pre_destroy: Option<PreDestroy>,
+    pub factory_method: Option<FactoryMethod>,
     pub is_runner: bool,
     pub is_server: bool,
     pub config_properties: Option<String>,
@@ -241,6 +249,14 @@ pub enum Construction {
     },
     ConfigProperties {
         prefix: String,
+    },
+    /// `#[bean]` factory method invoked on the parent bean.
+    BeanMethod {
+        parent: String,
+        parent_type: TokenStream,
+        method: Ident,
+        returns_result: bool,
+        args: Vec<TokenStream>,
     },
 }
 
@@ -500,15 +516,22 @@ impl Scanner {
                         self.walk_items(items, &nested);
                     }
                 }
-                Item::Fn(item)
-                    if has_any_stereotype(&item.attrs).is_some()
-                        || find_attr(&item.attrs, "bean").is_some() =>
-                {
+                Item::Fn(item) if has_any_stereotype(&item.attrs).is_some() => {
                     let source = SourceRef::new(&context.display_path, item.sig.ident.span());
                     self.diagnostics.push(
                         Diagnostic::error(
                             "E0005",
-                            "bean annotations are only supported on structs; #[bean] factory methods are not implemented yet",
+                            "bean annotations are only supported on structs; use #[bean] on an inherent method of a #[configuration] struct instead",
+                        )
+                        .at(&source),
+                    );
+                }
+                Item::Fn(item) if find_attr(&item.attrs, "bean").is_some() => {
+                    let source = SourceRef::new(&context.display_path, item.sig.ident.span());
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0005",
+                            "#[bean] is only supported on an inherent method of a #[configuration] struct",
                         )
                         .at(&source),
                     );
@@ -756,6 +779,7 @@ impl Scanner {
             constructor: None,
             post_construct: None,
             pre_destroy: None,
+            factory_method: None,
             is_runner: false,
             is_server: false,
             config_properties,
@@ -1201,20 +1225,208 @@ impl Scanner {
                 );
             }
 
-            if find_attr(&method.attrs, "bean").is_some() {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0034",
-                        "#[bean] factory methods are not implemented yet; use an #[autowired] constructor instead",
-                    )
-                    .at(&method.source),
-                );
+            if let Some(attr) = find_attr(&method.attrs, "bean") {
+                self.attach_bean_method(bean_index, method, attr);
             }
         }
 
         if self.beans[bean_index].role == Role::Aspect {
             self.attach_advice_methods(bean_index, raw);
         }
+    }
+
+    /// Turns a `#[bean]` factory method into a synthetic bean owned by its
+    /// configuration class.
+    fn attach_bean_method(&mut self, bean_index: usize, raw: &RawMethod, attr: &Attribute) {
+        let parent_name = self.beans[bean_index].name.clone();
+        let parent_struct = self.beans[bean_index].struct_name.clone();
+        let public = self.beans[bean_index].public;
+
+        if self.beans[bean_index].role != Role::Configuration {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0413",
+                    format!(
+                        "#[bean] methods must live on a #[configuration] struct; add `#[configuration]` to `{parent_struct}`"
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        }
+        let method_name = raw.sig.ident.to_string();
+        if raw.sig.receiver().is_none() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0410",
+                    format!(
+                        "#[bean] method `{parent_struct}::{method_name}` must take `&self` so the configuration bean can provide it"
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        }
+        if raw
+            .sig
+            .receiver()
+            .map(|receiver| receiver.mutability.is_some())
+            .unwrap_or(false)
+        {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0410",
+                    format!(
+                        "#[bean] method `{parent_struct}::{method_name}` must take `&self`, not `&mut self`"
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        }
+        if raw.sig.asyncness.is_some() || !raw.sig.generics.params.is_empty() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0410",
+                    format!(
+                        "#[bean] method `{parent_struct}::{method_name}` cannot be generic or async"
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        }
+        if !is_accessible(&raw.vis) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0410",
+                    format!(
+                        "#[bean] method `{parent_struct}::{method_name}` must be `pub` or `pub(crate)` so generated code can call it"
+                    ),
+                )
+                .at(&raw.source),
+            );
+        }
+
+        let Some((returns_result, target)) = bean_method_output(&raw.sig.output) else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0411",
+                    format!(
+                        "#[bean] method `{parent_struct}::{method_name}` must return `Arc<T>` or `SpringResult<Arc<T>>`"
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        };
+        let Some(type_path) = path_only(&target) else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0411",
+                    format!(
+                        "#[bean] method `{parent_struct}::{method_name}` must return `Arc<T>` where `T` is a concrete type, not a trait object"
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        };
+        let mut type_path = type_path;
+        let Some(struct_name) = type_last_ident(&target) else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0411",
+                    format!(
+                        "#[bean] method `{parent_struct}::{method_name}` returns an unnamed type"
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        };
+
+        if type_path.segments.len() == 1 {
+            match self.type_paths.get(&struct_name) {
+                Some(recorded) => {
+                    if let Ok(resolved) = syn::parse_str::<syn::Path>(recorded) {
+                        type_path = resolved;
+                    }
+                }
+                None => {
+                    self.diagnostics.push(
+                        Diagnostic::warning(
+                            "W0201",
+                            format!(
+                                "#[bean] method `{parent_struct}::{method_name}` returns `{struct_name}`, which is not defined in this crate; write the fully-qualified path (for example `some::module::{struct_name}`) so the generated module can name it"
+                            ),
+                        )
+                        .at(&raw.source),
+                    );
+                }
+            }
+        }
+
+        let args = match parse_stereo_args(attr) {
+            Ok(args) => args,
+            Err(error) => {
+                self.push_syn_error("E0412", error);
+                StereoArgs::default()
+            }
+        };
+        let bean_name = args
+            .name
+            .clone()
+            .unwrap_or_else(|| camel_case(&method_name));
+
+        let mut params = Vec::new();
+        for input in &raw.sig.inputs {
+            if let syn::FnArg::Typed(pat_type) = input {
+                params.push(Param {
+                    ident: param_ident(&pat_type.pat),
+                    ty: (*pat_type.ty).clone(),
+                    source: SourceRef::new(&raw.source.file, pat_type.ty.span()),
+                });
+            }
+        }
+
+        self.beans.push(Bean {
+            name: bean_name,
+            struct_name,
+            public,
+            kind: StructKind::Named,
+            type_path,
+            role: Role::Component,
+            scope: args.scope.unwrap_or(Scope::Singleton),
+            lazy: args.lazy,
+            primary: args.primary,
+            source: raw.source.clone(),
+            fields: Vec::new(),
+            constructor: Some(Constructor {
+                method: raw.sig.ident.clone(),
+                params,
+                config: Vec::new(),
+            }),
+            post_construct: None,
+            pre_destroy: None,
+            factory_method: Some(FactoryMethod {
+                parent: parent_name,
+                returns_result,
+            }),
+            is_runner: false,
+            is_server: false,
+            config_properties: None,
+            traits: Vec::new(),
+            advice_methods: Vec::new(),
+            aspect_order: 0,
+            construction: None,
+            dependencies: Vec::new(),
+            config_keys: Vec::new(),
+            effective_type_name: String::new(),
+            proxied: false,
+            advised_methods: BTreeMap::new(),
+            proxy_advices: Vec::new(),
+        });
     }
 
     fn attach_advice_methods(&mut self, bean_index: usize, raw: &RawImpl) {
@@ -1322,12 +1534,13 @@ impl Scanner {
         let mut duplicates = Vec::new();
         for bean in &self.beans {
             if !names.insert(bean.name.clone()) {
-                duplicates.push(bean.source.clone());
+                duplicates.push((bean.name.clone(), bean.source.clone()));
             }
         }
-        for source in duplicates {
-            self.diagnostics
-                .push(Diagnostic::error("E0033", "duplicate bean name").at(&source));
+        for (name, source) in duplicates {
+            self.diagnostics.push(
+                Diagnostic::error("E0033", format!("duplicate bean name `{name}`")).at(&source),
+            );
         }
     }
 
@@ -1917,6 +2130,71 @@ fn is_unit_type(output: &ReturnType) -> bool {
     )
 }
 
+/// Returns `(returns_result, T)` for a `#[bean]` method returning `Arc<T>` or
+/// `SpringResult<Arc<T>>`.
+fn bean_method_output(output: &ReturnType) -> Option<(bool, Type)> {
+    let ReturnType::Type(_, ty) = output else {
+        return None;
+    };
+    if let Some(inner) = result_inner(ty) {
+        return Some((true, arc_inner_type(inner)?.clone()));
+    }
+    Some((false, arc_inner_type(ty)?.clone()))
+}
+
+fn result_inner(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    if path.qself.is_some() {
+        return None;
+    }
+    let segment = path.path.segments.last()?;
+    let name = segment.ident.to_string();
+    if name != "SpringResult" && name != "Result" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
+    arguments.args.iter().find_map(|argument| match argument {
+        GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    })
+}
+
+fn arc_inner_type(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    if path.qself.is_some() {
+        return None;
+    }
+    let segment = path.path.segments.last()?;
+    if segment.ident != "Arc" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
+    let mut types = arguments.args.iter().filter_map(|argument| match argument {
+        GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    });
+    let inner = types.next()?;
+    if types.next().is_some() {
+        return None;
+    }
+    Some(inner)
+}
+
+fn path_only(ty: &Type) -> Option<syn::Path> {
+    match ty {
+        Type::Path(path) if path.qself.is_none() => Some(path.path.clone()),
+        _ => None,
+    }
+}
+
 fn type_last_ident(ty: &Type) -> Option<String> {
     match ty {
         Type::Path(path) if path.qself.is_none() => path
@@ -1963,6 +2241,28 @@ fn is_valid_ident(value: &str) -> bool {
         _ => return false,
     }
     chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+}
+
+/// Converts a snake_case method name to the camelCase bean-name convention
+/// used by struct-derived beans (`connection_pool` -> `connectionPool`).
+pub fn camel_case(name: &str) -> String {
+    let mut result = String::with_capacity(name.len());
+    let mut upper_next = false;
+    for (index, ch) in name.chars().enumerate() {
+        if ch == '_' {
+            upper_next = true;
+            continue;
+        }
+        if index == 0 {
+            result.extend(ch.to_lowercase());
+        } else if upper_next {
+            result.extend(ch.to_uppercase());
+            upper_next = false;
+        } else {
+            result.push(ch);
+        }
+    }
+    result
 }
 
 pub fn decapitalize(name: &str) -> String {

@@ -35,6 +35,9 @@ fn main() -> SpringResult<()> {
         retry.attempts, retry.delay_ms
     );
 
+    let reporter = generated::get_pool_reporter(&ctx)?;
+    println!("{}", reporter.describe());
+
     let first = generated::get_request_id(&ctx)?;
     let second = generated::get_request_id(&ctx)?;
     println!(

@@ -13,9 +13,17 @@
 |---|---|---|
 | **M1**（P0-1 ~ P0-5） | ✅ 已完成 | 销毁生命周期与逆序销毁、可注入 `AppContext`、`Server` + Ready 屏障、`Runner`、启停主流程重排 |
 | **M2**（P1-1、P1-3、P1-5） | ✅ 已完成 | 集合注入、构造器参数配置注入、程序化配置与测试覆盖 |
-| M3（P1-4） | 待开始 | `#[bean]` 工厂方法 |
+| **M3**（P1-4） | ✅ 已完成 | `#[bean]` 工厂方法 |
 | M4（P2-1） | 待开始 | 条件装配 |
 | M5（P2-3、P2-4、P3-1） | 待开始 | 配置体系、Banner/日志、装配决策报告 |
+
+M3 的落地结果（供后续对照）：
+
+- `#[bean]` 方法在扫描阶段展开为独立 Bean 定义：默认名为方法名的驼峰形式，支持 `name` / `scope` / `lazy` / `primary`；父配置类自动进入子 Bean 的依赖。
+- 返回值必须是 `Arc<T>` 或 `SpringResult<Arc<T>>`；方法参数复用现有注入解析（含集合与可空）。
+- 第三方类型若不在本 crate 内定义，需写全路径；只写短名会给出 `W0201` 提示。
+- 新诊断码：`E0410`（`#[bean]` 签名/可见性错误）、`E0411`（返回值不是 `Arc<T>` / `SpringResult<Arc<T>>`）、`E0412`（注解参数错误）、`E0413`（不在 `#[configuration]` 上）、`E0414`（配置类被 AOP 代理）；`E0033` 重复 Bean 名现在带上具体名称。
+- 测试：`crates/spring-codegen/tests/generate.rs` 新增 6 项；示例新增 `InfraConfig` 导出 `ConnectionPool` 与 `AuditSink`。
 
 M2 的落地结果（供后续对照）：
 
@@ -104,7 +112,7 @@ Go-Spring 是**启动期反射容器**：Bean 在 `init()` 里注册进全局表
 
 | # | 能力 | Go-Spring | 当前实现 | 优先级 |
 |---|---|---|---|---|
-| C1 | `@Bean` 工厂方法 | Configuration 类导出子 Bean，方法参数参与注入，支持 `error` 返回 | ❌ 显式报错拒绝（E0005/E0034），第三方类型只能包一层组件 | P1（业务价值最高） |
+| C1 | `@Bean` 工厂方法 | Configuration 类导出子 Bean，方法参数参与注入，支持 `error` 返回 | **已实现**：`#[bean]` 实例方法，返回 `Arc<T>` / `SpringResult<Arc<T>>`，支持 `name`/`scope`/`lazy`/`primary`；父类自动成为依赖 | P1 ✅ |
 | C2 | 条件装配 | `OnProperty` / `OnBean` / `OnMissingBean` / `OnSingleBean` / `OnFunc` / `And` / `Or` / `Not` / `OnOnce` / `OnProfiles` | ❌ 完全没有 | P2 |
 | C3 | Module / Group | 条件化批量注册、按配置字典生成 N 个实例 | ❌ | P2（先评估，见 P2-2） |
 | C4 | 测试期补充 / 覆盖 Bean | `app.Provide()` 容器级注册，与全局注册隔离 | **已实现**：`definitions_override()` 按名替换，`TestContext` 封装内存配置 + Mock，不启动 Runner/Server | P1 ✅ |
@@ -306,7 +314,7 @@ pub(crate) fn new(host: String, port: u16, repo: Arc<Repo>) -> Self { ... }
 
 **验收**：`RedisClient` 示例通过；错误提示能指出具体参数名与缺失注解。
 
-#### P1-4 `#[bean]` 工厂方法（L，业务价值最高）
+#### P1-4 `#[bean]` 工厂方法（L，业务价值最高） ✅
 
 **问题**：`#[bean]` 宏已存在（`crates/spring-macros/src/lib.rs:88`），但 codegen 主动拒绝（`ast.rs:483` E0005、`ast.rs:1111` E0034）。第三方类型（`reqwest::Client`、`sqlx::PgPool`）只能包一层组件，无法直接导出。
 
