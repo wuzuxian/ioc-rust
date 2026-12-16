@@ -19,6 +19,7 @@
 | **M6**（异步 tokio 适配） | ✅ 已完成 | 共享 async runtime、async Bean 工厂/钩子、`AsyncRunner`/`AsyncServer`、异步 Web handler、`AppContext` 异步等待 |
 | **M7**（P4-1 ~ P4-7，收编 P1-2 / P2-4） | ✅ 已完成 | AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具、`Lazy<T>`、tracing 日志（见 §4 P4 与下方 M7 落地结果） |
 | **M8**（P5-1 ~ P5-3，关闭 P3-2） | ✅ 已完成 | 结构化事件字段 + `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动（见下方 M8 落地结果）。P2 / P3 章节全部关闭 |
+| **M9**（P6 异步 AOP） | 📋 规划 | 放开 `E0030` / `W0004`：异步通知链（`AsyncAdviceChain` / `AsyncProceedingJoinPoint`）与含 `#[async_trait]` 方法的 trait 代理，异步性配对静态校验（`E0034`）；设计见 §4 P6 |
 
 M8 的落地结果（供后续对照）：
 
@@ -573,7 +574,44 @@ P2（配置体系）与 P3（可观测性）章节的三个遗留小项一次收
 
 **验收汇总**：三项各自带 feature/集成测试；全程回归 `cargo test --workspace`、示例重新生成零 diff、`cargo clippy --workspace --all-targets` 无警告；P2 / P3 章节在计划表中全部关闭。
 
-**M9 候选（不进本期）**：异步 AOP（放开 `E0030` / `W0004`，async 通知与含 async 方法的 trait 代理）。这是剩余最大的能力缺口，涉及 `aop.rs` 异步通知链与代理生成的 Future 所有权设计，必须先出设计文档再排期。生态延伸项（gRPC starter、Dashboard SSE 事件流、WebSocket、每请求 scope、`/metrics`）按需单独立项，不进主干计划。
+**M9 候选（不进本期）**：~~异步 AOP~~ 已排期为 M9（见 §4 P6 设计文档）。生态延伸项（gRPC starter、Dashboard SSE 事件流、WebSocket、每请求 scope、`/metrics`）按需单独立项，不进主干计划。
+
+---
+
+### P6：异步 AOP（M9，设计文档）
+
+M7 落地后主干剩余的最大能力缺口：AOP 仅支持同步 trait 方法与同步通知（async 通知 `E0030`、含 async 方法的 trait `W0004`）。本节是实施前的设计文档，按既定流程"先出设计文档再排期"。
+
+#### 现状与约束
+
+- 同步代理：生成的 `XxxProxy { target: Arc<Struct>, chain: AdviceChain }`；被通知方法把目标调用包进 `__spring_next` 闭包（返回 `SpringResult<BoxedValue>`，`BoxedValue = Box<dyn Any + Send + Sync>`），`AdviceChain::invoke` 按 order 排序后围绕它执行匹配的通知；`#[around]` 收到 `ProceedingJoinPoint::proceed()`（一次性守卫）。被通知方法必须返回 `SpringResult<T>`（E0201/E0202），错误可穿透通知链。
+- 通知实现：每个通知方法生成一个 adapter 结构（`Arc<Aspect>` + pointcut + order），按 kind 调用 aspect 方法；pointcut 匹配在 resolve 期静态完成（`plan_aop` 记录 `advised_methods`），运行期 `matches()` 再过滤一次。
+- 异步 trait 的事实标准是 `#[async_trait]`（编译期脱糖为 `fn -> Pin<Box<dyn Future + Send>>`，dyn-safe）。原生 RPITIT `async fn` trait 不是 dyn-safe，`Arc<dyn Trait>` 注入点在生成代码里根本无法编译——代理器必须区分两者。
+
+#### 设计
+
+**运行时（`spring-core/src/aop.rs`）**：与同步侧完全对称的一套异步类型，复用 `AdviceKind` / `JoinPoint` / `pointcut_matches` / `downcast`：
+
+- `AsyncProceedFn<'a> = dyn Fn() -> BoxFuture<'a, SpringResult<BoxedValue>> + 'a`（`BoxFuture` 复用 `async_rt`）。
+- `trait AsyncAdvice`：元数据方法与 `Advice` 相同；`invoke(&self, jp, next) -> BoxFuture<'_, SpringResult<BoxedValue>>`。
+- `AsyncAdviceChain::invoke<'a>(&'a self, jp, target) -> BoxFuture<'a, SpringResult<BoxedValue>>`：先按 `matches()` 预过滤成 `Vec<Arc<dyn AsyncAdvice>>`，每层递归把剩余通知 `VecDeque` clone（Arc 克隆，链深即次数，通知数量级极小）交给 `next` 闭包持有——返回的 future 不借用 `invoke` 的栈帧。
+- `AsyncProceedingJoinPoint`：`proceed_async()` 一次性守卫用 `AtomicBool`（`&self` 跨 await）。
+
+**通知/方法的异步性配对（静态、精确）**：`plan_aop` 已静态知道每个 (advice, 目标方法) 匹配对，因此按目标方法的执行通道划分：同步方法走同步链、异步方法走异步链；同步性不匹配的配对直接报 `E0034`（如"sync advice `x` matches async method `y.z`"），不做 `block_on` 桥接——避免在 tokio worker 上 park、current-thread runtime 上 panic 的footgun。写一份异步通知就应该有对应的同步/异步变体（Spring 生态同样按目标拆分）。
+
+**trait 可代理性（`ast.rs`）**：`unsupported_trait_method` 删除 blanket 的"method is async"拒绝；trait 级检查接管——含 `async fn` 的 trait 必须带 `#[async_trait]`（否则 unsupported："is async but the trait is not marked `#[async_trait]`"，覆盖原生 RPITIT 场景），`#[async_trait(?Send)]` 仍不支持（生成代码要求 Send future）。`TraitMethod` 记录 `is_async`。通知侧 `E0030` 改为：允许 `async fn` 通知，`AdviceMethod` / `AdvicePlan` 记录 `is_async`；E0204 的首参校验按异步性要求 `AsyncProceedingJoinPoint`（around）或 `JoinPoint`（其余，异步通知的 before/after 也是同步签名收 `&JoinPoint`）。
+
+**代理生成（`emit.rs`）**：
+
+- Proxy 结构体加 `async_chain: ::spring::aop::AsyncAdviceChain` 字段（无异步通知时为空链，零成本）；factory 分别装配 `Vec<Arc<dyn Advice>>` 与 `Vec<Arc<dyn AsyncAdvice>>`。
+- 含 async 方法的 trait 的 `impl Trait for Proxy` 挂 `#[::spring::async_trait]`（`spring-core` 重新导出 `pub use async_trait::async_trait`；同步方法在 `#[async_trait]` impl 里原样保留，与该宏行为一致）。
+- 被通知的 async 方法：`__spring_next` 闭包返回 `BoxFuture<'_, SpringResult<BoxedValue>>`（`Box::pin(async move { <Struct as Trait>::method(self.target.as_ref(), …).await; Ok(Box::new(value)) })`），`self.async_chain.invoke(&jp, &next).await` 后 downcast `SpringResult<T>`——全部借用都活在未来被 await 的方法体内，所有权闭合。
+- 未被通知的 async 方法：`#[async_trait]` 下的直通 `…method(…).await`。
+- 通知 adapter 按 `is_async` 二选一：异步通知实现 `AsyncAdvice`，invoke 体把同步的五种 kind 语义 `async move` 化（Around 收 `AsyncProceedingJoinPoint`），仍返回 `SpringResult<BoxedValue>`。
+
+**涉及文件**：`crates/spring-core/src/aop.rs`（异步链 + `pub use async_trait::async_trait`）、`crates/spring-codegen/src/{ast,resolve,emit}.rs`、`crates/spring-core/src/lib.rs`（导出）。
+
+**验收**：codegen 测试覆盖——async `#[around]` 通知 + `#[async_trait]` trait 生成 `#[::spring::async_trait]` 代理与 `AsyncAdviceChain` 装配、E0034 配对错误、无 `#[async_trait]` 的 async trait 仍报 W0004/E0200 路径、`E0030` 旧测试翻转为允许；运行时测试 `crates/spring-core/tests/async_runtime.rs` 增加 async 通知链端到端（`#[tokio::test]` 内 build+refresh+调用代理验证 around 改写返回值与 before 计数）；web-demo 为 `AsyncUserRepo.find_delayed` 加异步计时 aspect 并在 `/async/users/{id}` 上验证响应头；全程 `cargo test --workspace`、clippy 零警告、示例重新生成零 diff。
 
 ---
 
@@ -603,6 +641,7 @@ P2（配置体系）与 P3（可观测性）章节的三个遗留小项一次收
 | M6 | 异步 tokio 适配（见实施进度 M6 落地结果） | 共享 async runtime、async Bean/钩子、`AsyncRunner`/`AsyncServer`、异步 handler、`AppContext` 异步等待 |
 | M7 | P4-1 ~ P4-7（收编 P1-2、P2-4 日志） | ✅ 异步收尾与 Web 生产化：AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具、`Lazy<T>`、tracing 日志 |
 | M8 | P5-1 ~ P5-3（关闭 P3-2） | ✅ 配置与可观测性收尾：结构化事件字段与 `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动；完成后 P2/P3 全部关闭 |
+| M9 | P6 异步 AOP | 异步通知链与 `#[async_trait]` trait 代理（见 §4 P6 设计文档） |
 
 **关键耦合点**：P2-1 的条件裁剪必须插在 `refresh` 之前，而 P0-3 的 Ready 屏障要求 refresh 之后才开放端口。因此建议 P0 阶段就把 `start()` 重排成显式阶段机，后续 P2-1 只是向 `resolve` 阶段插入一步，不必再改主流程。
 
