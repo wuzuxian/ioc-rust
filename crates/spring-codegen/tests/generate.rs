@@ -554,3 +554,199 @@ fn exported_proxy_types_are_used_for_cross_crate_injection() {
             || code.contains("::lib_alias::generated::LibImplProxy")
     );
 }
+
+fn compact(code: &str) -> String {
+    code.chars().filter(|ch| !ch.is_whitespace()).collect()
+}
+
+const LIFECYCLE_SOURCE: &str = r#"
+use spring::prelude::*;
+
+#[service]
+pub struct Cache {
+    #[value("cache.size", default = 8)]
+    pub(crate) size: u32,
+}
+
+impl Cache {
+    #[post_construct]
+    pub(crate) fn warm(&self) {}
+
+    #[pre_destroy]
+    pub(crate) fn flush(&self) -> SpringResult<()> {
+        Ok(())
+    }
+}
+
+#[service]
+pub struct Migrator;
+
+impl spring::Runner for Migrator {
+    fn run(&self, ctx: &AppContext) -> SpringResult<()> {
+        let _ = ctx;
+        Ok(())
+    }
+}
+
+#[service]
+pub struct Monitor;
+
+impl spring::Server for Monitor {
+    fn run(&self, ctx: AppContext, ready: ReadySignal) -> SpringResult<()> {
+        ready.trigger_and_wait();
+        ctx.cancelled();
+        Ok(())
+    }
+
+    fn stop(&self) -> SpringResult<()> {
+        Ok(())
+    }
+}
+"#;
+
+#[test]
+fn generates_pre_destroy_hook() {
+    let directory = project(LIFECYCLE_SOURCE);
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+    assert!(code.contains("fn__spring_destroy_"), "{code}");
+    assert!(code.contains("builder.destroy(__spring_destroy_"), "{code}");
+    assert!(code.contains("SpringError::lifecycle"), "{code}");
+    assert!(code.contains(".flush()"), "{code}");
+}
+
+#[test]
+fn generates_runner_and_server_casters() {
+    let directory = project(LIFECYCLE_SOURCE);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("code should be generated"));
+    assert!(code.contains("builder.runner(__spring_runner_"), "{code}");
+    assert!(code.contains("builder.server(__spring_server_"), "{code}");
+    assert!(
+        code.contains("Arc<dyn::spring::Runner>") || code.contains("Arc<dyn::spring::Server>"),
+        "{code}"
+    );
+}
+
+#[test]
+fn proxied_bean_gets_destroy_passthrough() {
+    let source = r#"
+use spring::prelude::*;
+
+pub trait Greeting: Send + Sync {
+    fn greet(&self) -> SpringResult<String>;
+}
+
+#[service(name = "greeter")]
+pub struct GreetingImpl;
+
+impl Greeting for GreetingImpl {
+    fn greet(&self) -> SpringResult<String> {
+        Ok("hi".to_string())
+    }
+}
+
+impl GreetingImpl {
+    #[pre_destroy]
+    pub(crate) fn shutdown(&self) {}
+}
+
+#[aspect]
+pub struct LoggingAspect;
+
+impl LoggingAspect {
+    #[before("Greeting.greet")]
+    pub(crate) fn before(&self, _jp: &JoinPoint) {}
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("code should be generated"));
+    assert!(code.contains("__spring_pre_destroy"), "{code}");
+    assert!(code.contains("self.target.shutdown()"), "{code}");
+}
+
+#[test]
+fn proxied_runner_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+pub trait Greeting: Send + Sync {
+    fn greet(&self) -> SpringResult<String>;
+}
+
+#[service(name = "greeter")]
+pub struct GreetingImpl;
+
+impl Greeting for GreetingImpl {
+    fn greet(&self) -> SpringResult<String> {
+        Ok("hi".to_string())
+    }
+}
+
+impl Runner for GreetingImpl {
+    fn run(&self, ctx: &AppContext) -> SpringResult<()> {
+        let _ = ctx;
+        Ok(())
+    }
+}
+
+#[aspect]
+pub struct LoggingAspect;
+
+impl LoggingAspect {
+    #[before("Greeting.greet")]
+    pub(crate) fn before(&self, _jp: &JoinPoint) {}
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0402");
+}
+
+#[test]
+fn prototype_server_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service(scope = "prototype")]
+pub struct Monitor;
+
+impl spring::Server for Monitor {
+    fn run(&self, ctx: AppContext, ready: ReadySignal) -> SpringResult<()> {
+        ready.trigger_and_wait();
+        ctx.cancelled();
+        Ok(())
+    }
+
+    fn stop(&self) -> SpringResult<()> {
+        Ok(())
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0403");
+}
+
+#[test]
+fn pre_destroy_rejects_mutable_receiver() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service]
+pub struct Cache;
+
+impl Cache {
+    #[pre_destroy]
+    pub(crate) fn flush(&mut self) {}
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0401");
+}

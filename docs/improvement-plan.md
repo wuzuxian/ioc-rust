@@ -1,0 +1,484 @@
+# Rust Spring 改进计划
+
+> 对比基线：
+> - 参考文档：[`docs/spring-go/docs/2.guides/02-ioc-container.md`](spring-go/docs/2.guides/02-ioc-container.md)、[`docs/spring-go/docs/2.guides/03-app-start-stop.md`](spring-go/docs/2.guides/03-app-start-stop.md)
+> - 当前实现：commit `1ef7945`（`spring-core` / `spring-codegen` / `spring-macros` / `cargo-spring`）
+> - 编写日期：2026-12-16
+
+本文档给出 Go-Spring 的 IoC 容器与应用启停语义，与本项目当前 Rust 实现的逐项对比，以及按优先级排列的改进计划。每一项都包含问题描述、设计草案、涉及文件、验收标准与规模估算。
+
+## 实施进度
+
+| 里程碑 | 状态 | 说明 |
+|---|---|---|
+| **M1**（P0-1 ~ P0-5） | ✅ 已完成 | 销毁生命周期与逆序销毁、可注入 `AppContext`、`Server` + Ready 屏障、`Runner`、启停主流程重排 |
+| M2（P1-1、P1-3、P1-5） | 待开始 | 集合注入、构造器参数配置、程序化配置与测试覆盖 |
+| M3（P1-4） | 待开始 | `#[bean]` 工厂方法 |
+| M4（P2-1） | 待开始 | 条件装配 |
+| M5（P2-3、P2-4、P3-1） | 待开始 | 配置体系、Banner/日志、装配决策报告 |
+
+M1 的落地结果（供后续对照）：
+
+- 新增 `crates/spring-core/src/lifecycle.rs`：`AppContext`、`Runner`、`Server`、`ReadySignal`、`builtin_definitions()`。
+- `Container` 记录创建顺序并在 `close()` 时逆序销毁；`destroy_singletons()` 幂等。
+- `SpringApplication::start()` 改为显式阶段机；新增 `run_async()`、`shutdown_timeout()`。
+- 代码生成新增 `__spring_destroy_*`、`__spring_runner_*`、`__spring_server_*` 钩子；AOP 代理 Bean 通过 `__spring_pre_destroy` 透传。
+- 新诊断码：`E0401`（`#[pre_destroy]` 签名）、`E0402`（Runner Bean 非法）、`E0403`（Server Bean 非法）。
+- 测试：`crates/spring-core/tests/lifecycle.rs`（11 项）+ `crates/spring-codegen/tests/generate.rs` 新增 6 项。
+
+---
+
+## 1. 对比基线：两种容器模型
+
+Go-Spring 是**启动期反射容器**：Bean 在 `init()` 里注册进全局表，`gs.Run()` 时反射解析依赖、按条件裁剪、从 root bean 递归创建实例。
+
+本项目是**编译期代码生成容器**：注解只是惰性元数据（`spring-macros` 不产生任何逻辑），`cargo spring generate` 扫描源码、静态解析依赖图、生成显式工厂函数（`crates/spring-core/src/bean.rs:65` 的 `BeanDefinition.factory`），运行时只执行生成代码。
+
+这个差异决定了三类能力的不同处理方式：
+
+| 类别 | 处理方式 |
+|---|---|
+| **换形态对标** | 集合注入可在生成期展开成 `vec![...]` 字面量；装配决策可在编译期产出报告，无需重放现场日志；接口实现关系由编译器证明，不需要 `As[T]` 显式导出 |
+| **真缺（与模型无关）** | 生命周期销毁、Runner/Server 启停阶段、Ready 屏障、条件装配、配置体系分层 |
+| **方向相反，不应跟进** | 运行期反射 `getBean`、自动包扫描、按需 root 创建（见第 5 节） |
+
+---
+
+## 2. 当前实现快照
+
+| 能力 | 状态 | 位置 |
+|---|---|---|
+| 字段注入 / 构造器注入 | ✅ | `crates/spring-codegen/src/resolve.rs:612` |
+| 按名限定 / 可空注入 | ✅ `#[inject(bean="x")]`、`Option<Arc<T>>` | `resolve.rs:789` |
+| 单例并发创建、失败缓存、循环检测 | ✅ | `crates/spring-core/src/container.rs:240` |
+| `prototype` / `lazy` / `primary` | ✅ | `bean.rs:11`、`container.rs:200` |
+| `#[post_construct]` | ✅（工厂内内联调用） | `crates/spring-codegen/src/emit.rs:366` |
+| `#[pre_destroy]` | ❌ 仅告警不执行 | `crates/spring-codegen/src/ast.rs:1091`（W0005） |
+| `#[bean]` 工厂方法 | ❌ 直接报错 | `ast.rs:483`（E0005）、`ast.rs:1111`（E0034） |
+| 配置注入（字段） | ✅ TOML + profile + 环境变量 | `crates/spring-core/src/config.rs:113` |
+| AOP（五种通知 + pointcut + 静态代理） | ✅ | `crates/spring-codegen/src/pointcut.rs`、`crates/spring-codegen/src/emit.rs:162` |
+| Dashboard（六视图 + HTTP API） | ✅ | `crates/spring-core/src/dashboard.rs` |
+| 跨 crate 库 Bean（`beans.json`） | ✅ | `crates/spring-codegen/src/imports.rs` |
+| 销毁生命周期 / Runner / Server | ❌ | — |
+| 条件装配 | ❌ | — |
+
+---
+
+## 3. 差距清单
+
+### A. 生命周期与启停（doc 03 的核心承诺）
+
+| # | 能力 | Go-Spring | 当前实现 | 优先级 |
+|---|---|---|---|---|
+| A1 | 销毁回调 | `Destroy` / `DestroyMethod` | ~~完全没有~~ → **已实现**：`#[pre_destroy]` 生成销毁钩子，`Container::close()` 逆序执行 | P0 ✅ |
+| A2 | 销毁顺序 | 依赖逆序拓扑（被依赖者先建后毁） | ~~无~~ → **已实现**：按创建顺序逆序销毁，销毁失败只记事件不阻塞 | P0 ✅ |
+| A3 | 根 Context / 取消信号 | 可注入 `ContextProvider`，关闭时取消，业务靠 `ctx.Done()` 退出 | ~~拿不到~~ → **已实现**：`AppContext` 作为内置 `appContext` Bean 注入，关闭时先 cancel | P0 ✅ |
+| A4 | Runner | `Run(ctx) error`，顺序执行，失败终止启动 | **已实现**：`impl spring::Runner`，按定义顺序执行，失败回收已建 Bean | P0 ✅ |
+| A5 | Server + Ready 屏障 | `Run(ctx, sig)` + `Stop()`，并行启动，全 Ready 才放行 | ~~无~~ → **已实现**：`impl spring::Server` + `ReadySignal` 屏障；Dashboard 改为 Server，绑定与就绪都在 `refresh()` 之后 | P0 ✅ |
+| A6 | 优雅关闭链 | cancel ctx → 停 Server → 等退出 → 销毁 Bean → flush | **已实现**：cancel → 停 Server → 等线程 → 逆序销毁 → `closed` | P0 ✅ |
+| A7 | 阻塞启动语义 | `Run()` 阻塞到信号；`RunAsync()` 返回 stop | ~~仅在 dashboard 开启时阻塞~~ → **已实现**：`run()` 无条件阻塞到信号，`run_async()` 交还控制权 | P0 ✅ |
+| A8 | 低优先级程序化配置 | `app.Property("k","v")` | 无 API（`Config::set` 存在但未接入 builder） | P1 |
+| A9 | Banner / 日志先于容器 | Banner、日志在容器前初始化 | 无 Banner；无日志系统，只有 EventBus | P2 |
+
+### B. 注入表达力（doc 02 的核心）
+
+| # | 能力 | Go-Spring | 当前实现 | 优先级 |
+|---|---|---|---|---|
+| B1 | 单值 / 按名 / 可空 | 类型、名称、`?` | ✅ 已对齐 | — |
+| B2 | 集合注入 `[]T` | 名称字典序、`*` 通配、显式顺序、条目级 `name?` | ❌ 只允许 `Arc<T>` / `Option<Arc<T>>`（`resolve.rs:681`、`resolve.rs:739`） | P1 |
+| B3 | Map 注入 `map[string]T` | 支持 | ❌ | P1 |
+| B4 | 延迟注入打破循环 | `gs.Lazy[T]`，装配末尾统一填充 | ❌ 循环依赖是生成期硬错误 E0230（`resolve.rs:1256`），无法表达"有限支持" | P1 |
+| B5 | 构造器参数注入配置 | `TagArg("${redis.host:=localhost}")` | ❌ 构造器参数只能是 Bean 依赖 | P1 |
+| B6 | 按配置动态选 Bean 名 | `${storage.provider}` | ❌ | P2 |
+| B7 | 实例 / 函数指针注册 | `Provide(new(X))`、`Provide(reflect.ValueOf(f))` | ❌ 只能由 codegen 声明结构体 | P2 |
+
+### C. 注册与装配手段
+
+| # | 能力 | Go-Spring | 当前实现 | 优先级 |
+|---|---|---|---|---|
+| C1 | `@Bean` 工厂方法 | Configuration 类导出子 Bean，方法参数参与注入，支持 `error` 返回 | ❌ 显式报错拒绝（E0005/E0034），第三方类型只能包一层组件 | P1（业务价值最高） |
+| C2 | 条件装配 | `OnProperty` / `OnBean` / `OnMissingBean` / `OnSingleBean` / `OnFunc` / `And` / `Or` / `Not` / `OnOnce` / `OnProfiles` | ❌ 完全没有 | P2 |
+| C3 | Module / Group | 条件化批量注册、按配置字典生成 N 个实例 | ❌ | P2（先评估，见 P2-2） |
+| C4 | 测试期补充 / 覆盖 Bean | `app.Provide()` 容器级注册，与全局注册隔离 | 部分：可整体传 `definitions()`，但无法按名替换单个 Bean 做 Mock 覆盖 | P1 |
+| C5 | `DependsOn` 显式顺序 | 支持 | ❌ 只有隐式注入顺序 | P2 |
+| C6 | Root Bean / 按需创建 | 从 root 递归创建 | 差异：`refresh()` 全量 eager 创建所有非 lazy 单例（`container.rs:152`）。属可接受取舍，建议文档化而非改模型 | — |
+| C7 | 冲突检测 | 同名同类型不覆盖，启动失败 | ✅ 已有（`container.rs:41`） | — |
+
+### D. 配置体系（doc 03 的启动配置章节）
+
+| # | 能力 | Go-Spring | 当前实现 | 优先级 |
+|---|---|---|---|---|
+| D1 | 优先级链 | CLI > 环境变量 > Profile > 基础文件 > Property | 基础文件 < Profile < 环境变量；**无 CLI 层、无 Property 层**，且 profile 只能由 builder 硬传，不能从 `spring.profiles.active` 读取 | P2 |
+| D2 | 文件格式 | properties / yaml / toml / json | 仅 TOML | P2 |
+| D3 | 多 profile | 逗号分隔，后加载覆盖先加载 | 单个 `Option<String>`（`app.rs:17`） | P2 |
+| D4 | 配置目录约定 | `./conf/app.*`，`spring.app.config.dir` 可改 | 固定 `application.toml` 相对路径 | P2 |
+| D5 | 配置导入 | `spring.config.import`（仅一层） | 有 `merge_file`，无导入指令解析 | P2 |
+| D6 | 动态配置 | `Dync[T]` + `gs.RefreshProperties(ctx)` | ❌ | P3 |
+
+> 文档笔误提醒：doc 03 小节标题写 `spring.config.import`，正文示例却写 `spring.app.imports`。实现时统一用 `spring.config.import`。
+
+### E. 可观测性与诊断
+
+| # | 能力 | Go-Spring | 当前实现 | 优先级 |
+|---|---|---|---|---|
+| E1 | 装配决策记录 | `_app_bean_wire` 标签记录每个注入点的候选集与选中者 | ❌ 事件只记录创建/失败，无"候选 → 选中" | P3（编译期做更强） |
+| E2 | 结构化事件字段 | `owner` / `type` / `tag` / `candidates` / `bean` | 事件为 `kind` + 单条字符串（`event.rs:8`） | P3 |
+| E3 | 启动失败定位 | `wire beans failed` + `error` + `path` | 有 `CircularDependency.path`；普通注入失败无完整依赖链 | P3 |
+
+---
+
+## 4. 分阶段改进计划
+
+规模估算：S ≈ 1–2 人日，M ≈ 3–5 人日，L ≈ 5–10 人日。
+
+### P0：把启停与生命周期做对
+
+这一组的定位不是"补功能"，而是**修掉当前实现与 doc 03 承诺不符的缺陷**（A5、A7 尤其明显）。
+
+#### P0-1 销毁生命周期与逆序销毁（M） ✅
+
+**问题**：`#[pre_destroy]` 只告警（`ast.rs:1091`），`Container::close()` 只发事件（`container.rs:469`）。任何持有连接池、后台线程的 Bean 都无法优雅释放。
+
+**设计**
+
+- `BeanDefinition` 增加 `destroy: Option<DestroyHook>`：
+
+  ```rust
+  pub type DestroyHook = Arc<dyn Fn(&BeanInstance) -> SpringResult<()> + Send + Sync>;
+  ```
+
+- codegen 为每个含 `#[pre_destroy]` 的 Bean 生成适配函数，支持 `()` 与 `Result<(), E: Display>` 两种签名；`Result` 形式失败时写事件但不阻塞退出（对齐 doc 03）。
+- 容器记录**创建成功顺序**，`close()` 时逆序调用。
+- 生成期新增诊断：`#[pre_destroy]` 签名不符、与 `#[post_construct]` 同名冲突、方法可见性不足。
+
+**涉及文件**：`crates/spring-core/src/bean.rs`（builder + hook）、`crates/spring-core/src/container.rs`（创建顺序记录 + `close()`）、`crates/spring-codegen/src/ast.rs:984`（`attach_lifecycle_methods`）、`crates/spring-codegen/src/emit.rs`（`render_factory` 旁新增 `render_destroy`）。
+
+**验收**：示例中新增一个持有资源的 Bean，Ctrl-C 后日志可见"依赖者先销毁、被依赖者后销毁"的完整顺序；销毁失败只产生事件，进程正常退出。
+
+#### P0-2 可注入的根 Context（S） ✅
+
+**问题**：业务代码无法感知关闭信号（A3）。
+
+**设计**：把 `ShutdownState` 升级为公开的 `spring::AppContext`：
+
+```rust
+impl AppContext {
+    pub fn is_cancelled(&self) -> bool;
+    pub fn cancelled(&self) -> bool;      // 阻塞
+    pub fn wait_timeout(&self, d: Duration) -> bool;
+}
+```
+
+`spring-core` 提供内置 Bean 定义（`builtin_definitions()`），由 `SpringApplication` 自动合并，业务可 `#[inject] ctx: Arc<AppContext>`。关闭流程第一步即 cancel。
+
+**涉及文件**：`crates/spring-core/src/container.rs:641`（`ShutdownState`）、`crates/spring-core/src/app.rs`。
+
+**验收**：业务 Bean 通过 `ctx.cancelled()` 退出后台循环；shutdown 时该调用在 100ms 内返回。
+
+#### P0-3 Server 抽象与 Ready 屏障（M） ✅
+
+**问题**：无 `Server` 概念；Dashboard 在 Bean 就绪前开放端口（`app.rs:111-118`）。
+
+**设计**
+
+```rust
+pub trait Server: Send + Sync {
+    /// 必须阻塞，直到 ctx 取消或服务退出。
+    fn run(&self, ctx: Arc<AppContext>, ready: ReadySignal) -> SpringResult<()>;
+    fn stop(&self) -> SpringResult<()>;
+}
+```
+
+- `ReadySignal::trigger_and_wait()` 语义照 doc 03：先完成监听绑定，再触发 Ready，然后等待所有 Server 就绪后统一放行。
+- 所有 Server 在独立线程并行启动；任意 Server 返回错误或 panic，触发优雅关闭。
+- **Dashboard 改为第一个 Server 实现**，启动时机移到 `refresh()` 之后。
+
+**涉及文件**：`crates/spring-core/src/app.rs`、`crates/spring-core/src/dashboard.rs:57`（`start_dashboard`）、新增 `crates/spring-core/src/server.rs`。
+
+**验收**：Bean 创建失败时，通过外部断言确认 Dashboard 端口始终未开放（现有行为是"先开后退"，需修掉）。
+
+#### P0-4 Runner（S） ✅
+
+**设计**
+
+```rust
+pub trait Runner: Send + Sync {
+    fn run(&self, ctx: &AppContext) -> SpringResult<()>;
+}
+```
+
+refresh 之后、Server 之前顺序执行；任意 Runner 返回错误即终止启动，并回收已启动的资源。
+
+**验收**：两个 Runner 的顺序与定义顺序一致；第一个失败时第二个不执行，进程返回非零退出码。
+
+#### P0-5 启动 / 关闭主流程重排（M） ✅
+
+**问题**：`start()` 的阶段顺序不符合 doc 03；`run()` 的阻塞语义依赖 dashboard 是否开启（A7）。
+
+**设计**
+
+新的 `start()` 阶段机（后续 P2-1 只往 `resolve` 里加一步）：
+
+```
+load_config → build_container → resolve（条件裁剪，P2 就位后）
+  → refresh → run_runners → start_servers（并行 + Ready 屏障）
+```
+
+新的关闭顺序：
+
+```
+request_shutdown → cancel root ctx → 所有 Server::stop()
+  → join Server 线程 → 逆序 destroy → closed 事件
+```
+
+- `run()` 无条件阻塞等待信号（`run_async()` 作为显式命名对齐 doc 03）。
+- 默认不设全局强制关闭超时（对齐 doc 03 的取舍），提供 `shutdown_timeout(Option<Duration>)` 可选覆盖。
+
+**涉及文件**：`crates/spring-core/src/app.rs:104-144`、`crates/spring-core/src/container.rs:447-472`。
+
+**验收**：关闭 dashboard 时 `run()` 仍阻塞至信号；日志可见 `cancel → server stop → destroy 逆序` 的完整时间线。
+
+---
+
+### P1：补齐 doc 02 的装配表达力
+
+#### P1-1 集合注入（M）
+
+**设计**
+
+```rust
+#[inject] pub(crate) plugins: Vec<Arc<dyn Plugin>>,
+#[inject(beans = "auth,*,c?")] pub(crate) chain: Vec<Arc<dyn Filter>>,
+#[inject] pub(crate) handlers: HashMap<String, Arc<dyn Handler>>,
+```
+
+- 默认按 Bean 名升序（生成期用 `BTreeMap` 保证确定性）。
+- `*` 通配剩余 Bean；`name?` 表示该条目可缺失；`*` 之前/之后的显式项按声明顺序排列（语义照 doc 02）。
+- 生成期展开成字面量，编译期即可报"名字写错 / 候选不存在 / 通配符重复"：
+
+  ```rust
+  let plugins: Vec<Arc<dyn Plugin>> = vec![ctx.require("a")?, ctx.require("b")?];
+  ```
+
+**涉及文件**：`crates/spring-codegen/src/resolve.rs:1143`（`option_inner`/`arc_inner` 旁新增 `DependencyType::Collection`、`Map`）、`emit.rs:446`（`render_construction`）。
+
+**验收**：新增 codegen 测试覆盖排序、通配、可空条目、名字错误四类场景；示例中按 `Vec<Arc<dyn Filter>>` 构建过滤器链。
+
+#### P1-2 `spring::Lazy<T>` 延迟注入（M）
+
+**问题**：当前循环依赖一律生成期报错（`resolve.rs:1256`，E0230），无法表达 doc 02 的"有限支持"。
+
+**设计**
+
+```rust
+pub struct Lazy<T>(Arc<OnceLock<Arc<T>>>);
+impl<T> Lazy<T> { pub fn get(&self) -> Option<&Arc<T>>; }
+```
+
+- 容器分两趟：第一趟创建全部 Bean（`Lazy` 字段填空槽），第二趟统一填充槽位（对齐 doc 02 的"装配末尾填充"）。
+- 依赖图校验放宽：环上存在至少一条 `Lazy` 边时不报 E0230，否则仍报错。
+- 文档需明确：`Lazy::get()` 在 `post_construct` 阶段仍为空。
+
+**涉及文件**：新增 `crates/spring-core/src/lazy.rs`、`container.rs`（`pending_slots`）、`resolve.rs:1300`（`find_cycles` 增加边类型判断）、`emit.rs`。
+
+**验收**：A↔B 双向 `Lazy` 示例可正常启动；纯构造循环仍报 E0230。
+
+#### P1-3 构造器参数注入配置（S）
+
+**设计**
+
+```rust
+#[autowired]
+pub(crate) fn new(
+    #[value("redis.host", default = "localhost")] host: String,
+    #[value("redis.port", default = 6379)] port: u16,
+    repo: Arc<Repo>,
+) -> Self { ... }
+```
+
+生成期按注解把参数分类为"Bean 依赖"或"配置值"；无 `#[value]` 且非 `Arc<T>`/`Option<Arc<T>>` 的参数给出可操作报错（替换 `resolve.rs:681` 的泛化提示）。
+
+**验收**：`RedisClient` 示例通过；错误提示能指出具体参数名与缺失注解。
+
+#### P1-4 `#[bean]` 工厂方法（L，业务价值最高）
+
+**问题**：`#[bean]` 宏已存在（`crates/spring-macros/src/lib.rs:88`），但 codegen 主动拒绝（`ast.rs:483` E0005、`ast.rs:1111` E0034）。第三方类型（`reqwest::Client`、`sqlx::PgPool`）只能包一层组件，无法直接导出。
+
+**设计**
+
+```rust
+#[configuration]
+pub struct DatabaseConfig {
+    #[value("db.max-open-conns", default = 10)] max_open: u32,
+}
+
+impl DatabaseConfig {
+    #[bean(primary)]
+    pub(crate) fn data_source(&self, cfg: Arc<DatabaseConfig> /* 其他 Bean */) -> SpringResult<Arc<DataSource>> { ... }
+}
+```
+
+- `#[bean]` 方法生成独立子 Bean 定义，父 Bean 自动成为其依赖。
+- 默认 Bean 名为方法名 decapitalize；支持 `name` / `primary` / `lazy` / `scope` 参数。
+- 返回类型须为 `Arc<T>` 或 `SpringResult<Arc<T>>`；参数按注入规则解析。
+- 移除 E0005 / E0034，替换为对签名不符的具体诊断（沿用 E0034 编号）。
+
+**涉及文件**：`crates/spring-codegen/src/ast.rs:984`（`attach_lifecycle_methods` 扩展为 `attach_impl_items`）、`resolve.rs`（子 Bean 生成）、`emit.rs:268`（`render_definition`）、`crates/spring-macros/src/lib.rs`（`#[bean]` 参数透传）。
+
+**验收**：示例中通过 `#[bean]` 导出 `reqwest::Client` 并注入；未知依赖、非法返回类型、非方法形式使用均有明确诊断。
+
+#### P1-5 程序化配置与测试覆盖（S）
+
+**设计**
+
+```rust
+SpringApplication::builder()
+    .property("server.port", "8080")       // 最低优先级层
+    .definitions_override(vec![mock_repo]) // 按名替换，测试 Mock 用
+```
+
+另提供 `spring::test::TestContext` 门面，封装"内存配置 + 覆盖定义 + 不启动 Server"的测试场景。
+
+**涉及文件**：`crates/spring-core/src/app.rs`、`crates/spring-core/src/config.rs:107`（`set`）。
+
+**验收**：单测用 Mock Repository 覆盖全局 Bean，容器内其余 Bean 不受影响。
+
+---
+
+### P2：条件装配与配置体系
+
+#### P2-1 条件装配（L，doc 02 最大的功能缺口）
+
+**设计**：注解形式，生成期翻译为条件闭包，启动期求值（配置值只在运行期可用，无法编译期化）。
+
+```rust
+#[service]
+#[conditional(property = "enable.redis")]
+pub struct RedisService { ... }
+
+#[conditional(property = "env", value = "prod")]
+#[conditional(any(profile = "dev", profile = "test"))]
+#[conditional(bean = "dyn UserRepository")]
+#[conditional(predicate = "crate::cond::feature_enabled")]
+```
+
+- 求值时机照 doc 02 的解析阶段：**合并 → 条件裁剪 → 冲突检测**，插入 `Container::new`。
+- `BeanDefinition` 增加 `condition: Option<ConditionHook>`，`ConditionContext` 提供 `config()` 与"当前已保留定义索引"（供 `OnBean` 类条件使用）。
+- 被裁掉的 Bean 若被注入，启动期报"conditional bean not active"，并附候选与条件原因。
+- 表达式条件（doc 02 的 `expr:`）**不做** expr-lang 等价物，用函数条件替代，避免引入小型表达式解释器。
+
+**涉及文件**：`crates/spring-core/src/bean.rs`、`container.rs:30`（`Container::new` 增加 resolve 阶段）、`crates/spring-codegen/src/ast.rs`（新注解解析）、`emit.rs`。
+
+**验收**：`enable.redis=false` 时该模块 Bean 不注册且不实例化；`profile` 条件生效；Dashboard 显示被剔除原因。
+
+#### P2-2 Module / Group：先评估，暂不实现独立抽象
+
+编译期模型下，`#[bean]`（P1-4）+ 条件装配（P2-1）已覆盖 Module 的绝大多数场景；Group（配置字典 → N 个实例）可在 `#[bean]` 方法内手写循环。等 P1-4 / P2-1 落地后依真实需求再评估，避免过早抽象。
+
+#### P2-3 配置体系补全（M）
+
+- 优先级补到 5 层：CLI `-Dkey=value`（`-Ddebug` 视为 `true`）> 环境变量 > Profile 文件 > 基础文件 > `Property()`。
+- `profiles: Vec<String>`，按声明顺序 merge。
+- 支持从 `spring.profiles.active` 读取激活 profile，不再只能 builder 硬传。
+- 格式：先做 JSON / properties（零新依赖），YAML 用 feature 门控（`serde_yaml`）。
+- 配置目录发现：`./conf/app.*` + `spring.app.config.dir`，保留 `application.toml` 兼容。
+- `spring.config.import` 支持一层导入（复用 `Config::merge_file`）。
+
+**涉及文件**：`crates/spring-core/src/config.rs`（整体）、`app.rs:146`（`load_config`）、`crates/spring-core/Cargo.toml`。
+
+**验收**：单一测试覆盖 5 层优先级；多 profile 顺序覆盖；`spring.config.import` 一层生效、嵌套导入被忽略。
+
+#### P2-4 Banner 与日志（S）
+
+- `SpringApplication::banner(str)`，`spring.banner.enabled=false` 关闭。
+- 日志：可选 `tracing` feature，在容器初始化**之前**初始化；EventBus 事件同时桥接到 `tracing`（doc 03 要求日志先于容器，因为容器启动过程本身要打日志）。
+
+**验收**：`RUST_LOG=info` 生效；未启用 feature 时行为与当前一致、零额外依赖。
+
+---
+
+### P3：可观测性与长尾
+
+#### P3-1 编译期装配报告（M，优于 Go-Spring 的运行期日志）
+
+`cargo spring generate --report src/generated/wiring.md` 输出：每个 Bean 的候选集、选中者、选择原因（唯一候选 / `primary` / 显式名 / 唯一 trait 实现）、被条件剔除的原因、依赖边、用到的配置键。
+
+优势是**不需要重放现场**——装配决策在构建期就固化了。Dashboard 增加 `/api/wiring` 读取同一份数据（源自 `beans.json`）。
+
+**涉及文件**：`crates/spring-codegen/src/resolve.rs`（记录决策）、新增 `report.rs`、`crates/cargo-spring/src/main.rs`（CLI 参数）。
+
+**验收**：报告可读且覆盖全部 Bean；测试断言格式稳定。
+
+#### P3-2 结构化事件字段（S）
+
+`BeanEvent` 增加 `owner` / `candidates` / `selected` 等可选字段，Dashboard 支持"为什么选中这个 Bean"筛选。
+
+#### P3-3 动态配置 `Dync[T]`（L，建议最后评估）
+
+Rust 的借用模型与多线程一致性问题使其成本远高于 Go。先确认真实需求再决定是否实现。
+
+---
+
+## 5. 明确不跟进的部分
+
+| 项 | 理由 |
+|---|---|
+| 运行期反射 `getBean` 模型 | 方向相反。Go-Spring 刻意禁止；本项目保留 `Container::get` 仅用于 Dashboard、测试与跨 crate 访问器，应在文档中说明定位 |
+| `As[T]` 显式接口导出 | Rust 编译期能证明 `impl Trait for T`，自动扫描 + 编译期校验比显式导出更强，无需照搬 |
+| 自动包扫描 | 编译期模型下 `cargo spring generate` 即显式扫描，不存在"`import _` 触达"问题 |
+| Root Bean / 按需创建 | 当前"全量 eager + `#[lazy]` 退出"是更简单的取舍，建议文档说明而非改模型 |
+| BeanPostProcessor | 超出范围 |
+| 全局强制关闭超时 | doc 03 自己承认的设计取舍：默认不设，仅提供可选超时 |
+| expr-lang 表达式引擎 | 引入表达式解释器成本过高，用函数条件替代 |
+
+---
+
+## 6. 执行顺序与里程碑
+
+| 里程碑 | 内容 | 产出 |
+|---|---|---|
+| M1 | P0-1 ~ P0-5 全部 | 启停与生命周期闭环；修掉端口先开放（A5）、`run()` 不阻塞（A7）两处缺陷 |
+| M2 | P1-1、P1-3、P1-5 | 低成本高收益的注入与测试能力 |
+| M3 | P1-4 `#[bean]` | 打通第三方类型接入 |
+| M4 | P2-1 条件装配 | 多环境 / 按需启用的基础（完成后 P2-2 可能不再需要） |
+| M5 | P2-3、P2-4、P3-1 | 配置体系与诊断体验 |
+
+**关键耦合点**：P2-1 的条件裁剪必须插在 `refresh` 之前，而 P0-3 的 Ready 屏障要求 refresh 之后才开放端口。因此建议 P0 阶段就把 `start()` 重排成显式阶段机，后续 P2-1 只是向 `resolve` 阶段插入一步，不必再改主流程。
+
+**风险**
+
+| 风险 | 缓解 |
+|---|---|
+| P0-3 引入 Server 线程模型后，`StartedApplication` 的 `Drop` 语义变化，可能影响现有调用方 | `Drop` 中走完整优雅关闭，并加超时兜底；示例与测试同步更新 |
+| P1-2 的惰性槽位与 AOP 代理叠加时，代理 Bean 的槽位填充时机需额外验证 | 增加"被代理 Bean + Lazy 字段"的专项测试 |
+| P1-4 生成子 Bean 后，跨 crate 元数据（`beans.json`）schema 需升版 | 升 metadata schema 版本，库侧需重新生成（README 已有此约定） |
+| P2-1 使"未知依赖"从编译期错误退化为启动期错误 | 保留编译期检查；仅当目标 Bean 带条件时降级为启动期校验，并在报告中标注 |
+
+---
+
+## 7. 附录：关键代码位置
+
+| 主题 | 位置 |
+|---|---|
+| Bean 定义与工厂 | `crates/spring-core/src/bean.rs:65` |
+| 容器创建 / 循环检测 / 关闭 | `crates/spring-core/src/container.rs:240`、`:469` |
+| 应用 builder 与启动 | `crates/spring-core/src/app.rs:104` |
+| 配置加载与分层 | `crates/spring-core/src/config.rs:59`、`:113` |
+| 事件总线 | `crates/spring-core/src/event.rs:8` |
+| Dashboard HTTP | `crates/spring-core/src/dashboard.rs:57` |
+| 注解扫描 | `crates/spring-codegen/src/ast.rs:249`（`scan`） |
+| 依赖解析与循环检测 | `crates/spring-codegen/src/resolve.rs:466`、`:1256` |
+| 代码生成 | `crates/spring-codegen/src/emit.rs:10`（`render`）、`:366`（`render_factory`） |
+| 元数据导出 | `crates/spring-codegen/src/metadata.rs` |
+| CLI | `crates/cargo-spring/src/main.rs` |
+
+**诊断码约定**（按现有占用情况整理）
+
+| 区段 | 归属 | 现有范围 |
+|---|---|---|
+| `E00xx` | `ast.rs` 扫描与注解校验 | E0001–E0034 |
+| `E02xx` | `resolve.rs` 依赖解析 / 装配 / 循环 / 访问器 | E0200–E0207、E0210–E0214、E0220–E0229、E0230、E0240–E0241 |
+| `E03xx` | `imports.rs` 跨 crate 元数据导入，及 E0311 库名冲突 | E0300–E0311 |
+| `W00xx` / `W02xx` | 告警，分别归属 `ast.rs` / `resolve.rs` | W0000–W0006、W0200–W0211 |
+
+新增建议：生命周期与启停用 **`E04xx`**（`E0401` 销毁签名错误、`E0402` runner 签名错误、`E0403` server 签名错误）；启动期条件不满足用 **`E05xx`**。被替换的旧码（如 E0005、E0034）复用原编号，避免用户按码搜索时失效。

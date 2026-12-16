@@ -1,15 +1,26 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::bean::BeanDefinition;
-use crate::container::ShutdownState;
-use crate::dashboard::{DashboardHandle, DashboardOptions};
-use crate::{Config, Container, SpringResult};
+use crate::dashboard::{DashboardOptions, DashboardServer};
+use crate::lifecycle::{self, AppContext, AppContextInner, Server, StartedServers};
+use crate::{Config, Container, SpringError, SpringResult};
 
-/// Fluent application bootstrap. Build a container with `build`, get a running
-/// application (dashboard included) with `start`, or use `run` for the common
-/// "start, execute, wait for Ctrl-C" flow.
+/// Fluent application bootstrap.
+///
+/// Start-up runs the documented phases in order:
+///
+/// ```text
+/// load configuration
+///   -> build the container (beans are registered, nothing is instantiated)
+///   -> refresh: create every non-lazy singleton
+///   -> run runners in definition order
+///   -> start servers in parallel behind a ready barrier
+/// ```
+///
+/// Shutdown reverses the resource order: cancel the root context, stop servers,
+/// wait for their threads, then destroy beans in reverse creation order.
 pub struct SpringApplication {
     config_file: PathBuf,
     config_required: bool,
@@ -17,6 +28,7 @@ pub struct SpringApplication {
     definitions: Vec<BeanDefinition>,
     dashboard: DashboardPreference,
     creation_timeout: Duration,
+    shutdown_timeout: Option<Duration>,
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +47,7 @@ impl Default for SpringApplication {
             definitions: Vec::new(),
             dashboard: DashboardPreference::Auto,
             creation_timeout: Duration::from_secs(30),
+            shutdown_timeout: None,
         }
     }
 }
@@ -91,53 +104,121 @@ impl SpringApplication {
         self
     }
 
-    /// Builds the context without instantiating eager singletons or starting the
-    /// dashboard. Useful for unit tests and embedding.
+    /// Caps how long shutdown waits for server threads. By default there is no
+    /// limit, matching the documented design trade-off.
+    pub fn shutdown_timeout(mut self, timeout: Duration) -> Self {
+        self.shutdown_timeout = Some(timeout);
+        self
+    }
+
+    /// Builds the context without instantiating eager singletons, running
+    /// runners or starting servers. Useful for unit tests and embedding.
     pub fn build(self) -> SpringResult<Arc<Container>> {
         let config = self.load_config()?;
-        Container::new(config, self.definitions)
+        let mut definitions = lifecycle::builtin_definitions();
+        definitions.extend(self.definitions);
+        Container::new(config, definitions)
             .map(|container| Arc::new(container.with_creation_timeout(self.creation_timeout)))
     }
 
-    /// Builds, starts the dashboard, refreshes eager singletons and returns a
-    /// handle to the running application.
+    /// Runs the full start-up sequence and returns a handle to the running
+    /// application.
     pub fn start(self) -> SpringResult<StartedApplication> {
         let config = self.load_config()?;
         let dashboard_options = self.resolve_dashboard_options(&config)?;
+        let mut definitions = lifecycle::builtin_definitions();
+        definitions.extend(self.definitions);
         let container = Arc::new(
-            Container::new(config, self.definitions)?.with_creation_timeout(self.creation_timeout),
+            Container::new(config, definitions)?.with_creation_timeout(self.creation_timeout),
         );
 
-        let dashboard = match dashboard_options {
-            Some(options) => Some(container.start_dashboard(options)?),
-            None => None,
-        };
-
-        register_ctrlc(container.shutdown_state());
+        register_ctrlc(container.context());
 
         if let Err(error) = container.refresh() {
-            if let Some(dashboard) = dashboard {
-                dashboard.stop();
-            }
+            container.close();
             return Err(error);
         }
 
+        if let Err(error) = run_runners(&container) {
+            container.close();
+            return Err(error);
+        }
+
+        let mut servers: Vec<(String, Arc<dyn Server>)> = Vec::new();
+        let mut dashboard: Option<Arc<DashboardServer>> = None;
+
+        if let Some(options) = dashboard_options {
+            match DashboardServer::new(container.clone(), options) {
+                Ok(server) => {
+                    let server = Arc::new(server);
+                    dashboard = Some(server.clone());
+                    servers.push((server.name().to_string(), server));
+                }
+                Err(error) => {
+                    container.close();
+                    return Err(error);
+                }
+            }
+        }
+
+        for (name, hook) in container.server_hooks() {
+            let instance = match container.get(&name) {
+                Ok(instance) => instance,
+                Err(error) => {
+                    container.close();
+                    return Err(error);
+                }
+            };
+            if let Some(server) = hook(&instance) {
+                servers.push((name, server));
+            }
+        }
+
+        let started = match lifecycle::start_servers(&container, servers) {
+            Ok(started) => started,
+            Err(error) => {
+                container.close();
+                return Err(error);
+            }
+        };
+
+        if !started.wait_ready() {
+            for thread in &started.servers {
+                let _ = thread.server.stop();
+            }
+            container.close();
+            return Err(SpringError::server(
+                "startup",
+                "a server failed before reporting ready",
+            ));
+        }
+
+        let dashboard_url = dashboard.map(|server| server.url().to_string());
         Ok(StartedApplication {
             container,
-            dashboard,
+            servers: started,
+            dashboard_url,
+            shutdown_timeout: self.shutdown_timeout,
+            finished: false,
         })
     }
 
-    /// Starts the application, runs `f`, then (when the dashboard is active)
-    /// blocks until Ctrl-C or `POST /api/shutdown` is received.
+    /// Alias for [`SpringApplication::start`]: non-blocking start-up that hands
+    /// control back to the caller.
+    pub fn run_async(self) -> SpringResult<StartedApplication> {
+        self.start()
+    }
+
+    /// Starts the application, runs `f`, then blocks until Ctrl-C or a shutdown
+    /// request arrives (regardless of whether the dashboard is enabled).
     pub fn run<F>(self, f: F) -> SpringResult<()>
     where
         F: FnOnce(&Container) -> SpringResult<()>,
     {
         let mut started = self.start()?;
         let result = f(&started.container);
-        if result.is_ok() && started.dashboard.is_some() {
-            started.container.wait_for_shutdown();
+        if result.is_ok() {
+            started.wait_for_shutdown();
         }
         started.shutdown();
         result
@@ -176,9 +257,39 @@ impl SpringApplication {
     }
 }
 
+fn run_runners(container: &Arc<Container>) -> SpringResult<()> {
+    let context = container.context().clone();
+    for (name, hook) in container.runner_hooks() {
+        let instance = container.get(&name)?;
+        let Some(runner) = hook(&instance) else {
+            continue;
+        };
+        container.events().emit(
+            "runner_started",
+            Some(name.clone()),
+            format!("running runner `{name}`"),
+        );
+        if let Err(error) = runner.run(&context) {
+            container
+                .events()
+                .emit("runner_failed", Some(name.clone()), error.to_string());
+            return Err(SpringError::runner(name, error.to_string()));
+        }
+        container.events().emit(
+            "runner_finished",
+            Some(name.clone()),
+            format!("runner `{name}` finished"),
+        );
+    }
+    Ok(())
+}
+
 pub struct StartedApplication {
     container: Arc<Container>,
-    dashboard: Option<DashboardHandle>,
+    servers: StartedServers,
+    dashboard_url: Option<String>,
+    shutdown_timeout: Option<Duration>,
+    finished: bool,
 }
 
 impl StartedApplication {
@@ -187,7 +298,7 @@ impl StartedApplication {
     }
 
     pub fn dashboard_url(&self) -> Option<&str> {
-        self.dashboard.as_ref().map(DashboardHandle::url)
+        self.dashboard_url.as_deref()
     }
 
     pub fn wait_for_shutdown(&self) {
@@ -198,39 +309,99 @@ impl StartedApplication {
         self.container.wait_for_shutdown_timeout(timeout)
     }
 
+    /// Cancels the root context, stops every server, waits for their threads,
+    /// then destroys beans in reverse creation order. Idempotent.
     pub fn shutdown(&mut self) {
-        self.container.request_shutdown();
-        if let Some(dashboard) = self.dashboard.take() {
-            dashboard.stop();
+        if self.finished {
+            return;
         }
+        self.finished = true;
+
+        self.container.context().cancel();
+        for thread in &self.servers.servers {
+            if let Err(error) = thread.server.stop() {
+                self.container.events().emit(
+                    "server_stop_failed",
+                    Some(thread.name.clone()),
+                    error.to_string(),
+                );
+            }
+        }
+
+        let deadline = self
+            .shutdown_timeout
+            .map(|timeout| Instant::now() + timeout);
+        let mut remaining = self.servers.servers.len();
+        while remaining > 0 {
+            let received = match deadline {
+                None => self.servers.finished.recv().map_err(|_| ()),
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        Err(())
+                    } else {
+                        self.servers
+                            .finished
+                            .recv_timeout(deadline - now)
+                            .map_err(|_| ())
+                    }
+                }
+            };
+            match received {
+                Ok(index) => {
+                    if let Some(thread) = self.servers.servers.get_mut(index) {
+                        thread.done = true;
+                    }
+                    remaining -= 1;
+                }
+                Err(()) => {
+                    self.container.events().emit(
+                        "shutdown_timeout",
+                        None,
+                        "server threads did not stop within the shutdown timeout",
+                    );
+                    break;
+                }
+            }
+        }
+
+        for thread in &mut self.servers.servers {
+            if !thread.done {
+                continue;
+            }
+            if let Some(join) = thread.join.take() {
+                let _ = join.join();
+            }
+        }
+
         self.container.close();
     }
 }
 
 impl Drop for StartedApplication {
     fn drop(&mut self) {
-        if let Some(dashboard) = self.dashboard.take() {
-            dashboard.stop();
-        }
+        self.shutdown();
     }
 }
 
-static CTRLC_REGISTRY: OnceLock<Mutex<Vec<Weak<ShutdownState>>>> = OnceLock::new();
+static CTRLC_REGISTRY: OnceLock<Mutex<Vec<Weak<AppContextInner>>>> = OnceLock::new();
 static CTRLC_INSTALL: Once = Once::new();
 
-fn register_ctrlc(state: Arc<ShutdownState>) {
+fn register_ctrlc(context: &AppContext) {
     let registry = CTRLC_REGISTRY.get_or_init(|| Mutex::new(Vec::new()));
     if let Ok(mut states) = registry.lock() {
         states.retain(|weak| weak.strong_count() > 0);
-        states.push(Arc::downgrade(&state));
+        states.push(context.downgrade());
     }
 
     CTRLC_INSTALL.call_once(|| {
         let _ = ctrlc::set_handler(|| {
             if let Some(registry) = CTRLC_REGISTRY.get() {
                 if let Ok(states) = registry.lock() {
-                    for state in states.iter().filter_map(Weak::upgrade) {
-                        state.request();
+                    for weak in states.iter() {
+                        if let Some(context) = AppContext::upgrade(weak) {
+                            context.cancel();
+                        }
                     }
                 }
             }

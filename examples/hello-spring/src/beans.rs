@@ -24,6 +24,11 @@ impl GreetingServiceImpl {
             self.prefix, self.punctuation
         );
     }
+
+    #[pre_destroy]
+    pub(crate) fn shutdown(&self) {
+        println!("[greeting] service destroyed");
+    }
 }
 
 impl GreetingService for GreetingServiceImpl {
@@ -116,5 +121,40 @@ impl LoggingAspect {
             started.elapsed()
         ));
         Ok(result)
+    }
+}
+
+#[service]
+pub struct StartupTasks;
+
+impl Runner for StartupTasks {
+    fn run(&self, ctx: &AppContext) -> SpringResult<()> {
+        println!(
+            "[runner] startup tasks completed (context uptime {}ms)",
+            ctx.uptime_ms()
+        );
+        Ok(())
+    }
+}
+
+#[service]
+pub struct Heartbeat;
+
+impl Server for Heartbeat {
+    fn run(&self, ctx: AppContext, ready: ReadySignal) -> SpringResult<()> {
+        println!("[server] heartbeat listening");
+        ready.trigger_and_wait();
+
+        let mut ticks = 0u32;
+        while !ctx.wait_timeout(std::time::Duration::from_secs(2)) {
+            ticks += 1;
+            println!("[server] heartbeat tick {ticks}");
+        }
+        println!("[server] heartbeat stopped after {ticks} ticks");
+        Ok(())
+    }
+
+    fn stop(&self) -> SpringResult<()> {
+        Ok(())
     }
 }

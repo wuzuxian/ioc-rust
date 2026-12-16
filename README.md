@@ -19,7 +19,12 @@
   - 字段注入、构造器注入、按类型/按 Bean 名限定注入
   - `Option<Arc<T>>` 可选依赖
   - 线程安全的单例创建、并发等待、循环依赖静态与运行时检测
-  - `#[post_construct]` 生命周期回调
+  - `#[post_construct]` 初始化回调与 `#[pre_destroy]` 销毁回调（按创建逆序执行）
+- **应用启停**
+  - 显式阶段：加载配置 → 创建 Bean → 执行 `Runner` → 并行启动 `Server`（Ready 屏障）
+  - 可注入的根上下文 `Arc<AppContext>`，关闭时取消并唤醒等待者
+  - 优雅关闭：取消上下文 → 停止 Server → 等待线程退出 → 逆序销毁 Bean
+  - `run()` 阻塞到退出信号，`run_async()` / `start()` 交还控制权
 - **AOP**
   - `before` / `after_returning` / `after_throwing` / `after` / `around`
   - 通知排序、Spring 风格 pointcut（`execution(* GreetingService.*(..))` 也可用）
@@ -523,7 +528,10 @@ curl -X POST -H 'X-Spring-Dashboard: 1' http://127.0.0.1:8090/api/shutdown
 | `@Scope("prototype")` | `#[scope("prototype")]` |
 | `@Lazy` / `@Primary` | `#[lazy]` / `#[primary]` |
 | `@PostConstruct` | `#[post_construct]` |
-| `@PreDestroy` | 暂不支持（扫描时会提示；可用 `Drop`） |
+| `@PreDestroy` | `#[pre_destroy]` |
+| `ContextProvider` | 内置 `appContext` Bean，注入 `Arc<AppContext>` |
+| `Runner` | `impl spring::Runner`，按定义顺序执行，失败终止启动 |
+| `Server` + Ready 信号 | `impl spring::Server`，并行启动并等待 `ReadySignal` |
 | `@Aspect` + `@Around` / `@Before` | `#[aspect]` + `#[around]` / `#[before]` |
 | `ApplicationContext.getBean()` | `Container::get` / `require` / 生成的类型化访问器 |
 | Spring Boot Actuator | 内置 Dashboard |
@@ -550,7 +558,8 @@ Rust 与 JVM 的运行时模型不同，以下限制是刻意保留的编译期�
    - 修改注解后必须重新生成；没有运行时动态发现。
    - 目前只支持单 crate root（存在 `src/main.rs` 时优先，否则 `src/lib.rs`），`src/bin`、`tests`、`examples` 不会扫描。
 5. **未覆盖的 Spring 能力**
-   - `@Bean` 工厂方法、`@PreDestroy`、BeanPostProcessor、条件装配、循环依赖代理、异步方法、Web MVC 均不在当前范围。
+   - `@Bean` 工厂方法、BeanPostProcessor、条件装配、循环依赖代理、异步方法、Web MVC 均不在当前范围。
+   - `Runner` / `Server` Bean 必须是单例且不能被 AOP 代理（生成期分别报 `E0402` / `E0403`）。
    - `#[controller]` 目前只是角色标记，不生成路由。
 
 这些限制在 `cargo spring check` / `generate` 阶段会尽量以带文件行号的诊断报出。
@@ -561,7 +570,7 @@ Rust 与 JVM 的运行时模型不同，以下限制是刻意保留的编译期�
 
 ```text
 crates/
-  spring-core/     运行时：容器、配置、AOP 运行时、事件、Dashboard HTTP 服务
+  spring-core/     运行时：容器、生命周期（Runner/Server/AppContext）、配置、AOP、事件、Dashboard HTTP 服务
   spring-macros/   仅元数据注解：pass-through 属性宏 + SpringBean derive helper
   spring-codegen/  扫描器、依赖解析、AOP 织入规划、Rust 代码生成
   cargo-spring/    CLI：init / generate / check / dev
@@ -593,6 +602,7 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 
 - 配置读取、profile 覆盖、环境变量、serde 绑定、脱敏
 - 单例并发创建、prototype、lazy、失败缓存、`primary`、循环依赖
+- 生命周期：销毁逆序、销毁失败不阻塞、关闭幂等、Runner 顺序与失败回收、Server 并行启动与 Ready 屏障、根上下文取消与注入、`run()` 阻塞语义
 - AOP pointcut、通知链顺序、`ProceedingJoinPoint::proceed` 单次约束
 - Dashboard HTTP API：Bean 状态、实例化、刷新、404、配置脱敏、CSRF 头、SPA 页面
 - 代码生成：IoC/AOP/配置装配、缺失依赖、循环、非 `SpringResult` 通知、私有字段、嵌套模块、生成文件排除、未匹配 pointcut
@@ -602,7 +612,7 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 
 ## 后续方向
 
-- `#[bean]` 工厂方法（第三方类型）与 `#[pre_destroy]`
+- `#[bean]` 工厂方法（第三方类型）
 - 配置值构造器参数、条件装配与 profile 条件
 - 更完整的 AspectJ pointcut / advice 参数绑定
 - 增量生成、文件监听、构建脚本集成

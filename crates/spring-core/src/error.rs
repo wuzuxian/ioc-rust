@@ -51,6 +51,19 @@ pub enum SpringError {
     Dashboard {
         message: String,
     },
+    Lifecycle {
+        name: String,
+        phase: String,
+        message: String,
+    },
+    Runner {
+        name: String,
+        message: String,
+    },
+    Server {
+        name: String,
+        message: String,
+    },
     Shutdown,
     Other {
         message: String,
@@ -82,6 +95,32 @@ impl SpringError {
 
     pub fn aop(message: impl Into<String>) -> Self {
         Self::Aop {
+            message: message.into(),
+        }
+    }
+
+    pub fn lifecycle(
+        name: impl Into<String>,
+        phase: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::Lifecycle {
+            name: name.into(),
+            phase: phase.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn runner(name: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Runner {
+            name: name.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn server(name: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Server {
+            name: name.into(),
             message: message.into(),
         }
     }
@@ -130,6 +169,17 @@ impl fmt::Display for SpringError {
                 write!(f, "could not parse configuration: {message}")
             }
             Self::Dashboard { message } => write!(f, "dashboard error: {message}"),
+            Self::Lifecycle {
+                name,
+                phase,
+                message,
+            } => write!(f, "bean `{name}` failed during {phase}: {message}"),
+            Self::Runner { name, message } => {
+                write!(f, "runner `{name}` failed: {message}")
+            }
+            Self::Server { name, message } => {
+                write!(f, "server `{name}` failed: {message}")
+            }
             Self::Shutdown => write!(f, "application context is shutting down"),
             Self::Other { message } => write!(f, "{message}"),
         }

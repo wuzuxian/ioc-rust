@@ -34,6 +34,7 @@ pub fn resolve(mut model: Model, imports: ImportedPackages) -> ResolvedModel {
     rewrite_known_types(&mut model, &imports);
     let advices = plan_aop(&mut model);
     validate_advices(&advices, &mut model.diagnostics);
+    validate_lifecycle_beans(&mut model);
     resolve_dependencies(&mut model, &imports);
     detect_cycles(&mut model);
     validate_accessor_names(&mut model);
@@ -42,6 +43,45 @@ pub fn resolve(mut model: Model, imports: ImportedPackages) -> ResolvedModel {
         advices,
         imports,
     }
+}
+
+fn validate_lifecycle_beans(model: &mut Model) {
+    let mut diagnostics = Vec::new();
+    for bean in &model.beans {
+        if !bean.is_runner && !bean.is_server {
+            continue;
+        }
+        let (code, trait_name) = if bean.is_runner {
+            ("E0402", "Runner")
+        } else {
+            ("E0403", "Server")
+        };
+        if bean.proxied {
+            diagnostics.push(
+                Diagnostic::error(
+                    code,
+                    format!(
+                        "bean `{}` implements `spring::{trait_name}` but is proxied for AOP; lifecycle beans cannot be proxied because the proxy only forwards the advised traits",
+                        bean.name
+                    ),
+                )
+                .at(&bean.source),
+            );
+        }
+        if bean.scope != crate::ast::Scope::Singleton {
+            diagnostics.push(
+                Diagnostic::error(
+                    code,
+                    format!(
+                        "bean `{}` implements `spring::{trait_name}` and must be a singleton; remove `scope = \"prototype\"`",
+                        bean.name
+                    ),
+                )
+                .at(&bean.source),
+            );
+        }
+    }
+    model.diagnostics.extend(diagnostics);
 }
 
 fn rewrite_known_types(model: &mut Model, imports: &ImportedPackages) {

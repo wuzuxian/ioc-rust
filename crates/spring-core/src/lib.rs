@@ -11,14 +11,16 @@ mod container;
 pub mod dashboard;
 pub mod error;
 pub mod event;
+pub mod lifecycle;
 
 pub use app::{SpringApplication, StartedApplication};
-pub use bean::{AdviceInfo, BeanDefinition, BeanRole, Scope};
+pub use bean::{AdviceInfo, BeanDefinition, BeanInstance, BeanRole, Scope};
 pub use config::Config;
-pub use container::{Container, ShutdownState};
-pub use dashboard::{DashboardHandle, DashboardOptions};
+pub use container::Container;
+pub use dashboard::{DashboardHandle, DashboardOptions, DashboardServer};
 pub use error::{SpringError, SpringResult};
 pub use event::{BeanEvent, EventBus};
+pub use lifecycle::{builtin_definitions, AppContext, ReadySignal, Runner, Server};
 
 /// The generated code walks [`spring::prelude`] so users only need one import.
 pub mod prelude {
@@ -28,6 +30,7 @@ pub mod prelude {
     pub use crate::container::Container;
     pub use crate::dashboard::DashboardOptions;
     pub use crate::error::{SpringError, SpringResult};
+    pub use crate::lifecycle::{AppContext, ReadySignal, Runner, Server};
     pub use crate::{SpringApplication, StartedApplication};
     pub use std::sync::Arc;
 }

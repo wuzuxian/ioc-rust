@@ -6,8 +6,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use crate::bean::{BeanDefinition, BeanInstance, Scope};
+use crate::bean::{BeanDefinition, BeanInstance, RunnerHook, Scope, ServerHook};
 use crate::event::{now_ms, EventBus};
+use crate::lifecycle::AppContext;
 use crate::{Config, SpringError, SpringResult};
 
 thread_local! {
@@ -19,11 +20,11 @@ pub struct Container {
     definitions: Vec<Arc<BeanDefinition>>,
     definition_index: HashMap<String, Arc<BeanDefinition>>,
     singletons: Mutex<HashMap<String, Arc<BeanCell>>>,
+    creation_order: Mutex<Vec<String>>,
     prototype_stats: Mutex<HashMap<String, PrototypeStats>>,
     events: EventBus,
-    started_at_ms: u64,
+    context: AppContext,
     creation_timeout: Duration,
-    shutdown: Arc<ShutdownState>,
 }
 
 impl Container {
@@ -83,11 +84,11 @@ impl Container {
             definitions,
             definition_index,
             singletons: Mutex::new(HashMap::new()),
+            creation_order: Mutex::new(Vec::new()),
             prototype_stats: Mutex::new(HashMap::new()),
             events: EventBus::new(4_000),
-            started_at_ms: now_ms(),
+            context: AppContext::new(),
             creation_timeout: Duration::from_secs(30),
-            shutdown: Arc::new(ShutdownState::default()),
         };
 
         for definition in &container.definitions {
@@ -177,7 +178,7 @@ impl Container {
 
     /// Fetches (or creates) a bean by name.
     pub fn get(&self, name: &str) -> SpringResult<BeanInstance> {
-        if self.shutdown.is_requested() {
+        if self.context.is_cancelled() {
             return Err(SpringError::Shutdown);
         }
         let definition = self.definition(name)?;
@@ -319,6 +320,7 @@ impl Container {
                                 cell.resolutions.store(1, Ordering::Relaxed);
                                 cell.condition.notify_all();
                             }
+                            lock(&self.creation_order).push(definition.name.clone());
                             self.events.emit_timed(
                                 "created",
                                 Some(definition.name.clone()),
@@ -445,38 +447,115 @@ impl Container {
     }
 
     pub fn request_shutdown(&self) {
+        if self.context.is_cancelled() {
+            return;
+        }
         self.events
             .emit("shutdown_requested", None, "application shutdown requested");
-        self.shutdown.request();
+        self.context.cancel();
     }
 
     pub fn is_shutdown_requested(&self) -> bool {
-        self.shutdown.is_requested()
+        self.context.is_cancelled()
     }
 
     pub fn wait_for_shutdown(&self) {
-        self.shutdown.wait(None);
+        self.context.cancelled();
     }
 
     pub fn wait_for_shutdown_timeout(&self, timeout: Duration) -> bool {
-        self.shutdown.wait(Some(timeout))
+        self.context.wait_timeout(timeout)
     }
 
-    pub(crate) fn shutdown_state(&self) -> Arc<ShutdownState> {
-        self.shutdown.clone()
+    pub fn context(&self) -> &AppContext {
+        &self.context
     }
 
+    /// Beans that implement [`crate::Runner`], in definition order.
+    pub fn runner_hooks(&self) -> Vec<(String, RunnerHook)> {
+        self.definitions
+            .iter()
+            .filter_map(|definition| {
+                definition
+                    .runner_hook()
+                    .map(|hook| (definition.name.clone(), hook))
+            })
+            .collect()
+    }
+
+    /// Beans that implement [`crate::Server`], in definition order.
+    pub fn server_hooks(&self) -> Vec<(String, ServerHook)> {
+        self.definitions
+            .iter()
+            .filter_map(|definition| {
+                definition
+                    .server_hook()
+                    .map(|hook| (definition.name.clone(), hook))
+            })
+            .collect()
+    }
+
+    /// Runs every `#[pre_destroy]` hook in reverse creation order and returns
+    /// the beans whose hook failed. Safe to call more than once: the creation
+    /// order is drained so a second call is a no-op.
+    pub fn destroy_singletons(&self) -> Vec<String> {
+        let order: Vec<String> = std::mem::take(&mut *lock(&self.creation_order));
+        let mut failures = Vec::new();
+        for name in order.into_iter().rev() {
+            let Some(definition) = self.definition_index.get(&name).cloned() else {
+                continue;
+            };
+            let Some(hook) = definition.destroy_hook() else {
+                continue;
+            };
+            let instance = {
+                let singletons = lock(&self.singletons);
+                let Some(cell) = singletons.get(&name) else {
+                    continue;
+                };
+                let state = lock(&cell.state);
+                match &*state {
+                    CellState::Created(created) => Some(created.instance.clone()),
+                    _ => None,
+                }
+            };
+            let Some(instance) = instance else {
+                continue;
+            };
+            self.events.emit(
+                "destroying",
+                Some(name.clone()),
+                format!("destroying bean `{name}`"),
+            );
+            match hook(&instance) {
+                Ok(()) => {
+                    self.events
+                        .emit("destroyed", Some(name.clone()), "destroyed".to_string());
+                }
+                Err(error) => {
+                    self.events
+                        .emit("destroy_failed", Some(name.clone()), error.to_string());
+                    failures.push(name);
+                }
+            }
+        }
+        failures
+    }
+
+    /// Destroys every created singleton then emits the `closed` event. Errors
+    /// from `#[pre_destroy]` are reported but never block shutdown.
     pub fn close(&self) {
+        self.destroy_singletons();
         self.events
             .emit("closed", None, "application context closed");
     }
 
     pub fn started_at_ms(&self) -> u64 {
-        self.started_at_ms
+        self.context.started_at_ms()
     }
 
     pub fn uptime_ms(&self) -> u64 {
-        now_ms().saturating_sub(self.started_at_ms)
+        self.context.uptime_ms()
     }
 
     pub(crate) fn runtime_state(&self, definition: &BeanDefinition) -> RuntimeState {
@@ -635,52 +714,6 @@ pub(crate) enum RuntimeState {
         last_duration_ms: Option<f64>,
         last_error: Option<String>,
     },
-}
-
-#[derive(Default)]
-pub struct ShutdownState {
-    requested: Mutex<bool>,
-    condition: Condvar,
-}
-
-impl ShutdownState {
-    pub fn request(&self) {
-        let mut requested = lock(&self.requested);
-        *requested = true;
-        self.condition.notify_all();
-    }
-
-    pub fn is_requested(&self) -> bool {
-        *lock(&self.requested)
-    }
-
-    /// Waits until shutdown is requested. Returns `true` if shutdown was
-    /// requested, `false` on timeout.
-    pub fn wait(&self, timeout: Option<Duration>) -> bool {
-        let mut requested = lock(&self.requested);
-        if *requested {
-            return true;
-        }
-        match timeout {
-            Some(timeout) => {
-                let (guard, result) = self
-                    .condition
-                    .wait_timeout(requested, timeout)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                requested = guard;
-                *requested || !result.timed_out()
-            }
-            None => {
-                while !*requested {
-                    requested = self
-                        .condition
-                        .wait(requested)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                }
-                true
-            }
-        }
-    }
 }
 
 #[cfg(test)]

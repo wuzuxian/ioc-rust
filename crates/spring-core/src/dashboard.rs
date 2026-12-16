@@ -1,16 +1,17 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{json, Value};
-use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+use tiny_http::{Header, Method, Request, Response, StatusCode};
 
 use crate::bean::{AdviceInfo, BeanDefinition};
 use crate::container::RuntimeState;
 use crate::event::BeanEvent;
+use crate::lifecycle::{AppContext, ReadySignal, Server};
 use crate::{Container, SpringError, SpringResult};
 
 #[derive(Clone, Debug)]
@@ -25,6 +26,99 @@ impl Default for DashboardOptions {
             host: "127.0.0.1".to_string(),
             port: 8090,
         }
+    }
+}
+
+/// The dashboard as a regular [`Server`]: it binds its listener when
+/// constructed, reports ready once it can serve, and stops when the root
+/// context is cancelled or [`Server::stop`] is called.
+pub struct DashboardServer {
+    container: Arc<Container>,
+    http: Mutex<Option<tiny_http::Server>>,
+    url: String,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl DashboardServer {
+    pub fn new(container: Arc<Container>, options: DashboardOptions) -> SpringResult<Self> {
+        let server =
+            tiny_http::Server::http((options.host.as_str(), options.port)).map_err(|error| {
+                SpringError::Dashboard {
+                    message: format!(
+                        "cannot bind dashboard to {}:{}: {error}",
+                        options.host, options.port
+                    ),
+                }
+            })?;
+
+        let socket = server.server_addr().to_ip();
+        let display_host = match socket {
+            Some(address) if !address.ip().is_unspecified() => address.ip().to_string(),
+            _ => "127.0.0.1".to_string(),
+        };
+        let display_port = socket.map(|address| address.port()).unwrap_or(options.port);
+        let url = format!("http://{display_host}:{display_port}");
+
+        Ok(Self {
+            container,
+            http: Mutex::new(Some(server)),
+            url,
+            shutdown: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn request_shutdown(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Server for DashboardServer {
+    fn name(&self) -> &str {
+        "dashboard"
+    }
+
+    fn run(&self, ctx: AppContext, ready: ReadySignal) -> SpringResult<()> {
+        self.container.events().emit(
+            "dashboard",
+            None,
+            format!("dashboard listening on {}", self.url),
+        );
+        println!("[spring] dashboard listening on {}", self.url);
+
+        // The listener is already bound, so it is safe to report ready.
+        ready.trigger_and_wait();
+
+        let server = {
+            let mut slot = self
+                .http
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slot.take().ok_or_else(|| SpringError::Dashboard {
+                message: "dashboard server was already started".to_string(),
+            })?
+        };
+
+        while !self.shutdown.load(Ordering::SeqCst) && !ctx.is_cancelled() {
+            match server.recv_timeout(Duration::from_millis(200)) {
+                Ok(Some(request)) => handle_request(&self.container, request),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(SpringError::Dashboard {
+                        message: format!("dashboard server stopped: {error}"),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn stop(&self) -> SpringResult<()> {
+        self.request_shutdown();
+        Ok(())
     }
 }
 
@@ -54,50 +148,28 @@ impl Drop for DashboardHandle {
 }
 
 impl Container {
+    /// Starts the dashboard as a standalone server. Application code normally
+    /// goes through `SpringApplication`, which starts it in the server phase.
     pub fn start_dashboard(
         self: &Arc<Self>,
         options: DashboardOptions,
     ) -> SpringResult<DashboardHandle> {
-        let server = Server::http((options.host.as_str(), options.port)).map_err(|error| {
-            SpringError::Dashboard {
-                message: format!(
-                    "cannot bind dashboard to {}:{}: {error}",
-                    options.host, options.port
-                ),
-            }
-        })?;
+        let server = Arc::new(DashboardServer::new(self.clone(), options)?);
+        let url = server.url().to_string();
+        let stop = server.shutdown.clone();
+        let ctx = self.context().clone();
+        let signal = ReadySignal::new(1);
+        let thread_server = server.clone();
 
-        let socket = server.server_addr().to_ip();
-        let display_host = match socket {
-            Some(address) if !address.ip().is_unspecified() => address.ip().to_string(),
-            _ => "127.0.0.1".to_string(),
-        };
-        let display_port = socket.map(|address| address.port()).unwrap_or(options.port);
-        let url = format!("http://{display_host}:{display_port}");
-
-        self.events()
-            .emit("dashboard", None, format!("dashboard listening on {url}"));
-        println!("[spring] dashboard listening on {url}");
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_for_thread = stop.clone();
-        let container = self.clone();
         let join = thread::Builder::new()
             .name("spring-dashboard".to_string())
             .spawn(move || {
-                while !stop_for_thread.load(Ordering::SeqCst) {
-                    match server.recv_timeout(Duration::from_millis(200)) {
-                        Ok(Some(request)) => handle_request(&container, request),
-                        Ok(None) => {}
-                        Err(error) => {
-                            container.events().emit(
-                                "dashboard_error",
-                                None,
-                                format!("dashboard server stopped: {error}"),
-                            );
-                            break;
-                        }
-                    }
+                if let Err(error) = thread_server.run(ctx, signal) {
+                    thread_server.container.events().emit(
+                        "dashboard_error",
+                        None,
+                        error.to_string(),
+                    );
                 }
             })
             .map_err(|error| SpringError::Dashboard {

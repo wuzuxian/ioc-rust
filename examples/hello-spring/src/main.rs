@@ -5,30 +5,39 @@ use beans::GreetingService;
 use spring::prelude::*;
 
 fn main() -> SpringResult<()> {
-    SpringApplication::builder()
+    // Start-up runs to completion here: beans, then runners, then servers.
+    let mut app = SpringApplication::builder()
         .config_file("application.toml")
         .definitions(generated::definitions())
         .dashboard_from_config()
-        .run(|ctx| {
-            let service = generated::get_greeting_service(ctx)?;
-            println!("{}", service.greet("Hello")?);
+        .run_async()?;
 
-            let settings = generated::get_app_settings(ctx)?;
-            println!(
-                "application: {} v{} — {}",
-                settings.name, settings.version, settings.greeting
-            );
+    let ctx = app.context().clone();
+    let service = generated::get_greeting_service(&ctx)?;
+    println!("{}", service.greet("Hello")?);
 
-            let announcer = generated::get_greeting_announcer(ctx)?;
-            println!("{}", announcer.announce());
+    let settings = generated::get_app_settings(&ctx)?;
+    println!(
+        "application: {} v{} — {}",
+        settings.name, settings.version, settings.greeting
+    );
 
-            let first = generated::get_request_id(ctx)?;
-            let second = generated::get_request_id(ctx)?;
-            println!(
-                "prototype request ids: {} and {}",
-                first.prefix, second.prefix
-            );
-            println!("dashboard: open http://127.0.0.1:8090 (Ctrl-C to stop)");
-            Ok(())
-        })
+    let announcer = generated::get_greeting_announcer(&ctx)?;
+    println!("{}", announcer.announce());
+
+    let first = generated::get_request_id(&ctx)?;
+    let second = generated::get_request_id(&ctx)?;
+    println!(
+        "prototype request ids: {} and {}",
+        first.prefix, second.prefix
+    );
+
+    match app.dashboard_url() {
+        Some(url) => println!("dashboard: open {url} (Ctrl-C to stop)"),
+        None => println!("dashboard: disabled (Ctrl-C to stop)"),
+    }
+
+    app.wait_for_shutdown();
+    app.shutdown();
+    Ok(())
 }

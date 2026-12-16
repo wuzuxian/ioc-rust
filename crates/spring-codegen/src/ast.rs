@@ -157,6 +157,12 @@ pub struct PostConstruct {
 }
 
 #[derive(Clone, Debug)]
+pub struct PreDestroy {
+    pub method: Ident,
+    pub returns_value: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct AdviceMethod {
     pub kind: AdviceKind,
     pub method: String,
@@ -195,6 +201,9 @@ pub struct Bean {
     pub fields: Vec<Field>,
     pub constructor: Option<Constructor>,
     pub post_construct: Option<PostConstruct>,
+    pub pre_destroy: Option<PreDestroy>,
+    pub is_runner: bool,
+    pub is_server: bool,
     pub config_properties: Option<String>,
     pub traits: Vec<TraitUse>,
     pub advice_methods: Vec<AdviceMethod>,
@@ -733,6 +742,9 @@ impl Scanner {
             fields,
             constructor: None,
             post_construct: None,
+            pre_destroy: None,
+            is_runner: false,
+            is_server: false,
             config_properties,
             traits: Vec::new(),
             advice_methods: Vec::new(),
@@ -927,6 +939,15 @@ impl Scanner {
                     if trait_name.is_empty() {
                         continue;
                     }
+                    if let Some(is_runner) = framework_lifecycle_trait(trait_path, &trait_name) {
+                        let bean = &mut self.beans[bean_index];
+                        if is_runner {
+                            bean.is_runner = true;
+                        } else {
+                            bean.is_server = true;
+                        }
+                        continue;
+                    }
                     let bean = &mut self.beans[bean_index];
                     if bean
                         .traits
@@ -1089,13 +1110,60 @@ impl Scanner {
             }
 
             if find_attr(&method.attrs, "pre_destroy").is_some() {
-                self.diagnostics.push(
-                    Diagnostic::warning(
-                        "W0005",
-                        "#[pre_destroy] is not executed yet; implement Drop for now",
-                    )
-                    .at(&method.source),
-                );
+                if self.beans[bean_index].pre_destroy.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0401",
+                            format!("bean `{bean_name}` has more than one #[pre_destroy] method"),
+                        )
+                        .at(&method.source),
+                    );
+                    continue;
+                }
+                if !is_accessible(&method.vis) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0401",
+                            format!(
+                                "the #[pre_destroy] method for bean `{bean_name}` must be `pub` or `pub(crate)`"
+                            ),
+                        )
+                        .at(&method.source),
+                    );
+                }
+                let has_extra_args = method
+                    .sig
+                    .inputs
+                    .iter()
+                    .any(|input| matches!(input, syn::FnArg::Typed(_)));
+                if method.sig.receiver().is_none() || has_extra_args {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0401",
+                            "#[pre_destroy] methods must take `&self` and no other arguments",
+                        )
+                        .at(&method.source),
+                    );
+                } else if method
+                    .sig
+                    .receiver()
+                    .map(|receiver| receiver.mutability.is_some())
+                    .unwrap_or(false)
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0401",
+                            "#[pre_destroy] methods must take `&self`, not `&mut self`: shutdown runs on the shared instance published to the container",
+                        )
+                        .at(&method.source),
+                    );
+                }
+                let returns_value = !matches!(method.sig.output, ReturnType::Default)
+                    && !is_unit_type(&method.sig.output);
+                self.beans[bean_index].pre_destroy = Some(PreDestroy {
+                    method: method.sig.ident.clone(),
+                    returns_value,
+                });
             }
 
             if find_attr(&method.attrs, "pointcut").is_some() {
@@ -1316,6 +1384,22 @@ fn is_accessible(vis: &Visibility) -> bool {
         Visibility::Restricted(restricted) => restricted.path.is_ident("crate"),
         Visibility::Inherited => false,
     }
+}
+
+/// `Some(true)` for `spring::Runner`, `Some(false)` for `spring::Server`, and
+/// `None` for anything that is not one of the framework lifecycle traits.
+fn framework_lifecycle_trait(path: &syn::Path, name: &str) -> Option<bool> {
+    let is_runner = match name {
+        "Runner" => true,
+        "Server" => false,
+        _ => return None,
+    };
+    let path_matches = match path.segments.len() {
+        1 => true,
+        2 => path.segments[0].ident == "spring",
+        _ => false,
+    };
+    path_matches.then_some(is_runner)
 }
 
 fn parse_stereo_args(attr: &Attribute) -> syn::Result<StereoArgs> {

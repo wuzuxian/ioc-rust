@@ -125,6 +125,12 @@ impl crate::beans::GreetingService for GreetingServiceImplProxy {
         }
     }
 }
+impl GreetingServiceImplProxy {
+    fn __spring_pre_destroy(&self) -> ::spring::SpringResult<()> {
+        self.target.shutdown();
+        Ok(())
+    }
+}
 fn __spring_factory_0(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
@@ -230,6 +236,52 @@ fn __spring_factory_5(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
+fn __spring_factory_6(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::StartupTasks;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_7(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::Heartbeat;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_destroy_0(instance: &::spring::BeanInstance) -> ::spring::SpringResult<()> {
+    let bean = instance
+        .downcast_ref::<GreetingServiceImplProxy>()
+        .ok_or_else(|| {
+            ::spring::SpringError::lifecycle(
+                "greetingService",
+                "destroy",
+                "bean instance did not match the expected type",
+            )
+        })?;
+    bean.__spring_pre_destroy()
+}
+fn __spring_runner_6(
+    instance: &::spring::BeanInstance,
+) -> Option<std::sync::Arc<dyn ::spring::Runner>> {
+    instance
+        .clone()
+        .downcast::<crate::beans::StartupTasks>()
+        .ok()
+        .map(|bean| bean as std::sync::Arc<dyn ::spring::Runner>)
+}
+fn __spring_server_7(
+    instance: &::spring::BeanInstance,
+) -> Option<std::sync::Arc<dyn ::spring::Server>> {
+    instance
+        .clone()
+        .downcast::<crate::beans::Heartbeat>()
+        .ok()
+        .map(|bean| bean as std::sync::Arc<dyn ::spring::Server>)
+}
 fn __spring_definition_0() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("greetingService")
         .type_name("GreetingServiceImpl")
@@ -244,6 +296,7 @@ fn __spring_definition_0() -> ::spring::BeanDefinition {
     let builder = builder.dependencies(["loggingAspect", "inMemoryGreetingRepository"]);
     let builder = builder.config_keys(["greeting.prefix", "greeting.punctuation"]);
     let builder = builder.aspects(["loggingAspect"]);
+    let builder = builder.destroy(__spring_destroy_0);
     builder.factory(__spring_factory_0).build()
 }
 fn __spring_definition_1() -> ::spring::BeanDefinition {
@@ -256,7 +309,7 @@ fn __spring_definition_1() -> ::spring::BeanDefinition {
         .primary(false)
         .order(1i32)
         .type_id(std::any::TypeId::of::<crate::beans::GreetingAnnouncer>())
-        .source("src/beans.rs", 41u32);
+        .source("src/beans.rs", 46u32);
     let builder = builder.dependencies(["inMemoryGreetingRepository"]);
     builder.factory(__spring_factory_1).build()
 }
@@ -270,7 +323,7 @@ fn __spring_definition_2() -> ::spring::BeanDefinition {
         .primary(false)
         .order(2i32)
         .type_id(std::any::TypeId::of::<crate::beans::RequestId>())
-        .source("src/beans.rs", 57u32);
+        .source("src/beans.rs", 62u32);
     let builder = builder.config_keys(["request.prefix"]);
     builder.factory(__spring_factory_2).build()
 }
@@ -284,7 +337,7 @@ fn __spring_definition_3() -> ::spring::BeanDefinition {
         .primary(false)
         .order(3i32)
         .type_id(std::any::TypeId::of::<crate::beans::AppSettings>())
-        .source("src/beans.rs", 65u32);
+        .source("src/beans.rs", 70u32);
     let builder = builder.config_keys(["app"]);
     builder.factory(__spring_factory_3).build()
 }
@@ -298,7 +351,7 @@ fn __spring_definition_4() -> ::spring::BeanDefinition {
         .primary(false)
         .order(4i32)
         .type_id(std::any::TypeId::of::<crate::beans::AuditLog>())
-        .source("src/beans.rs", 72u32);
+        .source("src/beans.rs", 77u32);
     let builder = builder.config_keys(["audit.enabled"]);
     builder.factory(__spring_factory_4).build()
 }
@@ -312,7 +365,7 @@ fn __spring_definition_5() -> ::spring::BeanDefinition {
         .primary(false)
         .order(5i32)
         .type_id(std::any::TypeId::of::<crate::beans::LoggingAspect>())
-        .source("src/beans.rs", 86u32);
+        .source("src/beans.rs", 91u32);
     let builder = builder.dependencies(["auditLog"]);
     let builder = builder.advices(vec![
         ::spring::AdviceInfo {
@@ -330,9 +383,37 @@ fn __spring_definition_5() -> ::spring::BeanDefinition {
     ]);
     builder.factory(__spring_factory_5).build()
 }
+fn __spring_definition_6() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("startupTasks")
+        .type_name("StartupTasks")
+        .effective_type_name("StartupTasks")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(6i32)
+        .type_id(std::any::TypeId::of::<crate::beans::StartupTasks>())
+        .source("src/beans.rs", 128u32);
+    let builder = builder.runner(__spring_runner_6);
+    builder.factory(__spring_factory_6).build()
+}
+fn __spring_definition_7() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("heartbeat")
+        .type_name("Heartbeat")
+        .effective_type_name("Heartbeat")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(7i32)
+        .type_id(std::any::TypeId::of::<crate::beans::Heartbeat>())
+        .source("src/beans.rs", 141u32);
+    let builder = builder.server(__spring_server_7);
+    builder.factory(__spring_factory_7).build()
+}
 #[doc = r" Generated bean definitions. Register with `SpringApplication`."]
 pub fn definitions() -> Vec<::spring::BeanDefinition> {
-    let mut definitions = Vec::with_capacity(6usize);
+    let mut definitions = Vec::with_capacity(8usize);
     definitions.extend(::greeting_lib::generated::definitions());
     definitions.push(__spring_definition_0());
     definitions.push(__spring_definition_1());
@@ -340,6 +421,8 @@ pub fn definitions() -> Vec<::spring::BeanDefinition> {
     definitions.push(__spring_definition_3());
     definitions.push(__spring_definition_4());
     definitions.push(__spring_definition_5());
+    definitions.push(__spring_definition_6());
+    definitions.push(__spring_definition_7());
     definitions
 }
 pub fn get_greeting_service(
@@ -371,4 +454,14 @@ pub fn get_logging_aspect(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::LoggingAspect>> {
     ctx.require::<crate::beans::LoggingAspect>("loggingAspect")
+}
+pub fn get_startup_tasks(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::StartupTasks>> {
+    ctx.require::<crate::beans::StartupTasks>("startupTasks")
+}
+pub fn get_heartbeat(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::Heartbeat>> {
+    ctx.require::<crate::beans::Heartbeat>("heartbeat")
 }

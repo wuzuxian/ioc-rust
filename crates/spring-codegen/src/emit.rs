@@ -20,11 +20,33 @@ pub fn render(resolved: &ResolvedModel) -> String {
     }
 
     let mut factories = Vec::new();
+    let mut lifecycle_functions = Vec::new();
     let mut definition_functions = Vec::new();
     let mut pushes = Vec::new();
     for (index, bean) in model.beans.iter().enumerate() {
         let factory_ident = format_ident!("__spring_factory_{index}");
         let definition_ident = format_ident!("__spring_definition_{index}");
+
+        let destroy_ident = bean
+            .pre_destroy
+            .as_ref()
+            .map(|_| format_ident!("__spring_destroy_{index}"));
+        if let Some(ident) = &destroy_ident {
+            lifecycle_functions.push(render_destroy(bean, ident));
+        }
+        let runner_ident = bean
+            .is_runner
+            .then(|| format_ident!("__spring_runner_{index}"));
+        if let Some(ident) = &runner_ident {
+            lifecycle_functions.push(render_lifecycle_caster(bean, ident, "Runner"));
+        }
+        let server_ident = bean
+            .is_server
+            .then(|| format_ident!("__spring_server_{index}"));
+        if let Some(ident) = &server_ident {
+            lifecycle_functions.push(render_lifecycle_caster(bean, ident, "Server"));
+        }
+
         factories.push(render_factory(bean, resolved, &factory_ident));
         definition_functions.push(render_definition(
             bean,
@@ -32,6 +54,11 @@ pub fn render(resolved: &ResolvedModel) -> String {
             resolved,
             &factory_ident,
             &definition_ident,
+            LifecycleHooks {
+                destroy: destroy_ident.as_ref(),
+                runner: runner_ident.as_ref(),
+                server: server_ident.as_ref(),
+            },
         ));
         pushes.push(quote! {
             definitions.push(#definition_ident());
@@ -56,6 +83,7 @@ pub fn render(resolved: &ResolvedModel) -> String {
         #(#adapters)*
         #(#proxies)*
         #(#factories)*
+        #(#lifecycle_functions)*
         #(#definition_functions)*
 
         /// Generated bean definitions. Register with `SpringApplication`.
@@ -162,6 +190,34 @@ fn render_advice_adapter(advice: &AdvicePlan) -> TokenStream {
 fn render_proxy(bean: &Bean, resolved: &ResolvedModel) -> TokenStream {
     let proxy = format_ident!("{}", bean.effective_type_name);
     let struct_path = &bean.type_path;
+    let bean_name = &bean.name;
+    let destroy_passthrough = bean.pre_destroy.as_ref().map(|destroy| {
+        let method = &destroy.method;
+        if destroy.returns_value {
+            quote! {
+                impl #proxy {
+                    fn __spring_pre_destroy(&self) -> ::spring::SpringResult<()> {
+                        self.target.#method().map_err(|error| {
+                            ::spring::SpringError::lifecycle(
+                                #bean_name,
+                                "destroy",
+                                error.to_string(),
+                            )
+                        })
+                    }
+                }
+            }
+        } else {
+            quote! {
+                impl #proxy {
+                    fn __spring_pre_destroy(&self) -> ::spring::SpringResult<()> {
+                        self.target.#method();
+                        Ok(())
+                    }
+                }
+            }
+        }
+    });
     let trait_impls = bean
         .traits
         .iter()
@@ -178,6 +234,8 @@ fn render_proxy(bean: &Bean, resolved: &ResolvedModel) -> TokenStream {
         }
 
         #(#trait_impls)*
+
+        #destroy_passthrough
     }
 }
 
@@ -265,12 +323,19 @@ fn render_trait_impl(
     }
 }
 
+struct LifecycleHooks<'a> {
+    destroy: Option<&'a Ident>,
+    runner: Option<&'a Ident>,
+    server: Option<&'a Ident>,
+}
+
 fn render_definition(
     bean: &Bean,
     index: usize,
     resolved: &ResolvedModel,
     factory_ident: &Ident,
     definition_ident: &Ident,
+    hooks: LifecycleHooks<'_>,
 ) -> TokenStream {
     let name = &bean.name;
     let type_name = &bean.struct_name;
@@ -344,6 +409,21 @@ fn render_definition(
             let builder = builder.advices(vec![#(#advice_metadata),*]);
         });
     }
+    if let Some(destroy_ident) = hooks.destroy {
+        steps.push(quote! {
+            let builder = builder.destroy(#destroy_ident);
+        });
+    }
+    if let Some(runner_ident) = hooks.runner {
+        steps.push(quote! {
+            let builder = builder.runner(#runner_ident);
+        });
+    }
+    if let Some(server_ident) = hooks.server {
+        steps.push(quote! {
+            let builder = builder.server(#server_ident);
+        });
+    }
 
     quote! {
         fn #definition_ident() -> ::spring::BeanDefinition {
@@ -359,6 +439,72 @@ fn render_definition(
                 .source(#source_file, #source_line);
             #(#steps)*
             builder.factory(#factory_ident).build()
+        }
+    }
+}
+
+fn render_destroy(bean: &Bean, ident: &Ident) -> TokenStream {
+    let bean_name = &bean.name;
+    let target = effective_type_path(bean);
+    let body = match &bean.pre_destroy {
+        Some(destroy) if bean.proxied => {
+            let _ = destroy;
+            quote! {
+                bean.__spring_pre_destroy()
+            }
+        }
+        Some(destroy) if destroy.returns_value => {
+            let method = &destroy.method;
+            quote! {
+                if let Err(error) = bean.#method() {
+                    return Err(::spring::SpringError::lifecycle(
+                        #bean_name,
+                        "destroy",
+                        error.to_string(),
+                    ));
+                }
+                Ok(())
+            }
+        }
+        Some(destroy) => {
+            let method = &destroy.method;
+            quote! {
+                bean.#method();
+                Ok(())
+            }
+        }
+        None => quote! {
+            Ok(())
+        },
+    };
+
+    quote! {
+        fn #ident(instance: &::spring::BeanInstance) -> ::spring::SpringResult<()> {
+            let bean = instance.downcast_ref::<#target>().ok_or_else(|| {
+                ::spring::SpringError::lifecycle(
+                    #bean_name,
+                    "destroy",
+                    "bean instance did not match the expected type",
+                )
+            })?;
+            #body
+        }
+    }
+}
+
+fn render_lifecycle_caster(bean: &Bean, ident: &Ident, trait_name: &str) -> TokenStream {
+    let target = &bean.type_path;
+    let trait_ident = format_ident!("{trait_name}");
+
+    quote! {
+        fn #ident(
+            instance: &::spring::BeanInstance,
+        ) -> Option<std::sync::Arc<dyn ::spring::#trait_ident>> {
+            instance
+                .clone()
+                .downcast::<#target>()
+                .ok()
+                .map(|bean| bean as std::sync::Arc<dyn ::spring::#trait_ident>)
         }
     }
 }

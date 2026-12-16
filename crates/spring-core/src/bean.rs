@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::lifecycle::{Runner, Server};
 use crate::{Container, SpringResult};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -59,6 +60,11 @@ pub struct AdviceInfo {
 
 pub type BeanInstance = Arc<dyn Any + Send + Sync>;
 pub type BeanFactory = Arc<dyn Fn(&Container) -> SpringResult<BeanInstance> + Send + Sync>;
+/// Calls the bean's `#[pre_destroy]` method on the instance published under its
+/// effective type (proxy or concrete).
+pub type DestroyHook = Arc<dyn Fn(&BeanInstance) -> SpringResult<()> + Send + Sync>;
+pub type RunnerHook = Arc<dyn Fn(&BeanInstance) -> Option<Arc<dyn Runner>> + Send + Sync>;
+pub type ServerHook = Arc<dyn Fn(&BeanInstance) -> Option<Arc<dyn Server>> + Send + Sync>;
 
 /// Everything the runtime knows about a bean. The factory is generated Rust
 /// code; there is no runtime reflection.
@@ -78,6 +84,9 @@ pub struct BeanDefinition {
     pub order: i32,
     pub type_id: Option<TypeId>,
     factory: Option<BeanFactory>,
+    destroy: Option<DestroyHook>,
+    runner: Option<RunnerHook>,
+    server: Option<ServerHook>,
 }
 
 impl fmt::Debug for BeanDefinition {
@@ -114,6 +123,30 @@ impl BeanDefinition {
     pub fn is_proxied(&self) -> bool {
         self.effective_type_name != self.type_name
     }
+
+    pub(crate) fn destroy_hook(&self) -> Option<DestroyHook> {
+        self.destroy.clone()
+    }
+
+    pub(crate) fn runner_hook(&self) -> Option<RunnerHook> {
+        self.runner.clone()
+    }
+
+    pub(crate) fn server_hook(&self) -> Option<ServerHook> {
+        self.server.clone()
+    }
+
+    pub fn has_destroy(&self) -> bool {
+        self.destroy.is_some()
+    }
+
+    pub fn is_runner(&self) -> bool {
+        self.runner.is_some()
+    }
+
+    pub fn is_server(&self) -> bool {
+        self.server.is_some()
+    }
 }
 
 pub struct BeanDefinitionBuilder {
@@ -132,6 +165,9 @@ pub struct BeanDefinitionBuilder {
     order: i32,
     type_id: Option<TypeId>,
     factory: Option<BeanFactory>,
+    destroy: Option<DestroyHook>,
+    runner: Option<RunnerHook>,
+    server: Option<ServerHook>,
 }
 
 impl BeanDefinitionBuilder {
@@ -152,6 +188,9 @@ impl BeanDefinitionBuilder {
             order: 0,
             type_id: None,
             factory: None,
+            destroy: None,
+            runner: None,
+            server: None,
         }
     }
 
@@ -240,6 +279,30 @@ impl BeanDefinitionBuilder {
         self
     }
 
+    pub fn destroy<F>(mut self, destroy: F) -> Self
+    where
+        F: Fn(&BeanInstance) -> SpringResult<()> + Send + Sync + 'static,
+    {
+        self.destroy = Some(Arc::new(destroy));
+        self
+    }
+
+    pub fn runner<F>(mut self, runner: F) -> Self
+    where
+        F: Fn(&BeanInstance) -> Option<Arc<dyn Runner>> + Send + Sync + 'static,
+    {
+        self.runner = Some(Arc::new(runner));
+        self
+    }
+
+    pub fn server<F>(mut self, server: F) -> Self
+    where
+        F: Fn(&BeanInstance) -> Option<Arc<dyn Server>> + Send + Sync + 'static,
+    {
+        self.server = Some(Arc::new(server));
+        self
+    }
+
     pub fn build(self) -> BeanDefinition {
         let type_name = self.type_name.unwrap_or_else(|| self.name.clone());
         let effective_type_name = self
@@ -262,6 +325,9 @@ impl BeanDefinitionBuilder {
             order: self.order,
             type_id: self.type_id,
             factory: self.factory,
+            destroy: self.destroy,
+            runner: self.runner,
+            server: self.server,
         }
     }
 }
