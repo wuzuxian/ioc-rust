@@ -38,6 +38,15 @@ fn main() -> SpringResult<()> {
     let reporter = generated::get_pool_reporter(&ctx)?;
     println!("{}", reporter.describe());
 
+    let banner = generated::get_dev_banner(&ctx)?;
+    println!("{}", banner.message());
+    let skipped: Vec<String> = ctx
+        .skipped()
+        .iter()
+        .map(|skipped| skipped.name.clone())
+        .collect();
+    println!("skipped beans: {skipped:?}");
+
     let first = generated::get_request_id(&ctx)?;
     let second = generated::get_request_id(&ctx)?;
     println!(

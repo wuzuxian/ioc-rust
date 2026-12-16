@@ -9,7 +9,7 @@ pub mod prelude {
     pub use spring_core::prelude::*;
     pub use spring_macros::{
         after, after_returning, after_throwing, around, aspect, autowired, bean, before, component,
-        config_properties, configuration, controller, lazy, order, pointcut, post_construct,
-        pre_destroy, primary, repository, scope, service, SpringBean,
+        conditional, config_properties, configuration, controller, lazy, order, pointcut,
+        post_construct, pre_destroy, primary, repository, scope, service, SpringBean,
     };
 }

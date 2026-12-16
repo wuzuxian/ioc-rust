@@ -282,3 +282,18 @@ impl PoolReporter {
         format!("connection pool holds {} connections", self.pool.size)
     }
 }
+
+#[service]
+#[conditional(profile = "dev")]
+pub struct DevBanner;
+
+impl DevBanner {
+    pub fn message(&self) -> &'static str {
+        "[dev] development profile active"
+    }
+}
+
+/// Registered only in production; the dev profile drops it.
+#[service]
+#[conditional(profile = "prod")]
+pub struct ProdGuard;

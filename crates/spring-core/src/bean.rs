@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::condition::Condition;
 use crate::lifecycle::{Runner, Server};
 use crate::{Container, SpringResult};
 
@@ -68,6 +69,7 @@ pub type ServerHook = Arc<dyn Fn(&BeanInstance) -> Option<Arc<dyn Server>> + Sen
 
 /// Everything the runtime knows about a bean. The factory is generated Rust
 /// code; there is no runtime reflection.
+#[derive(Clone)]
 pub struct BeanDefinition {
     pub name: String,
     pub type_name: String,
@@ -83,6 +85,8 @@ pub struct BeanDefinition {
     pub source: String,
     pub order: i32,
     pub type_id: Option<TypeId>,
+    /// Registration condition, evaluated once while the container is built.
+    pub condition: Option<Arc<dyn Condition>>,
     factory: Option<BeanFactory>,
     destroy: Option<DestroyHook>,
     runner: Option<RunnerHook>,
@@ -164,6 +168,7 @@ pub struct BeanDefinitionBuilder {
     source: String,
     order: i32,
     type_id: Option<TypeId>,
+    condition: Option<Arc<dyn Condition>>,
     factory: Option<BeanFactory>,
     destroy: Option<DestroyHook>,
     runner: Option<RunnerHook>,
@@ -187,6 +192,7 @@ impl BeanDefinitionBuilder {
             source: String::new(),
             order: 0,
             type_id: None,
+            condition: None,
             factory: None,
             destroy: None,
             runner: None,
@@ -271,6 +277,21 @@ impl BeanDefinitionBuilder {
         self
     }
 
+    /// Registers a condition; the bean is dropped during resolution when it
+    /// evaluates to `false`.
+    pub fn when<C>(mut self, condition: C) -> Self
+    where
+        C: Condition + 'static,
+    {
+        self.condition = Some(Arc::new(condition));
+        self
+    }
+
+    pub fn when_shared(mut self, condition: Arc<dyn Condition>) -> Self {
+        self.condition = Some(condition);
+        self
+    }
+
     pub fn factory<F>(mut self, factory: F) -> Self
     where
         F: Fn(&Container) -> SpringResult<BeanInstance> + Send + Sync + 'static,
@@ -324,6 +345,7 @@ impl BeanDefinitionBuilder {
             source: self.source,
             order: self.order,
             type_id: self.type_id,
+            condition: self.condition,
             factory: self.factory,
             destroy: self.destroy,
             runner: self.runner,

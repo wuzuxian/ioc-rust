@@ -6,6 +6,7 @@
 pub mod aop;
 mod app;
 pub mod bean;
+pub mod condition;
 pub mod config;
 mod container;
 pub mod dashboard;
@@ -16,6 +17,10 @@ pub mod testing;
 
 pub use app::{SpringApplication, StartedApplication};
 pub use bean::{AdviceInfo, BeanDefinition, BeanInstance, BeanRole, Scope};
+pub use condition::{
+    all, any, not, on_bean, on_missing_bean, on_profile, on_property, on_single_bean, when,
+    BeanCondition, Condition, ConditionContext, FnCondition, ProfileCondition, PropertyCondition,
+};
 pub use config::Config;
 pub use container::Container;
 pub use dashboard::{DashboardHandle, DashboardOptions, DashboardServer};
@@ -28,6 +33,10 @@ pub use testing::TestContext;
 pub mod prelude {
     pub use crate::aop::{Advice, AdviceChain, AdviceKind, JoinPoint, ProceedingJoinPoint};
     pub use crate::bean::{AdviceInfo, BeanDefinition, BeanRole, Scope};
+    pub use crate::condition::{
+        all, any, not, on_bean, on_missing_bean, on_profile, on_property, on_single_bean, when,
+        Condition, ConditionContext,
+    };
     pub use crate::config::Config;
     pub use crate::container::Container;
     pub use crate::dashboard::DashboardOptions;

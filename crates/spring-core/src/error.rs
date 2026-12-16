@@ -60,6 +60,10 @@ pub enum SpringError {
         name: String,
         message: String,
     },
+    ConditionNotMet {
+        name: String,
+        condition: String,
+    },
     Server {
         name: String,
         message: String,
@@ -108,6 +112,13 @@ impl SpringError {
             name: name.into(),
             phase: phase.into(),
             message: message.into(),
+        }
+    }
+
+    pub fn condition_not_met(name: impl Into<String>, condition: impl Into<String>) -> Self {
+        Self::ConditionNotMet {
+            name: name.into(),
+            condition: condition.into(),
         }
     }
 
@@ -180,6 +191,10 @@ impl fmt::Display for SpringError {
             Self::Server { name, message } => {
                 write!(f, "server `{name}` failed: {message}")
             }
+            Self::ConditionNotMet { name, condition } => write!(
+                f,
+                "bean `{name}` is disabled because its condition is not satisfied ({condition})"
+            ),
             Self::Shutdown => write!(f, "application context is shutting down"),
             Self::Other { message } => write!(f, "{message}"),
         }

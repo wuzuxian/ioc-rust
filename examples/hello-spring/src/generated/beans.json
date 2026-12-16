@@ -308,6 +308,40 @@
       "type_path": "beans::PoolReporter"
     },
     {
+      "accessor": "generated::get_dev_banner",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::DevBanner",
+      "lazy": false,
+      "name": "devBanner",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:288:12",
+      "struct_name": "DevBanner",
+      "traits": [],
+      "type_path": "beans::DevBanner"
+    },
+    {
+      "accessor": "generated::get_prod_guard",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::ProdGuard",
+      "lazy": false,
+      "name": "prodGuard",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:299:12",
+      "struct_name": "ProdGuard",
+      "traits": [],
+      "type_path": "beans::ProdGuard"
+    },
+    {
       "accessor": "generated::get_connection_pool",
       "config_keys": [],
       "dependencies": [

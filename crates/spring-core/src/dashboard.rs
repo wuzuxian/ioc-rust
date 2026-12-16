@@ -494,7 +494,19 @@ fn bean_view(container: &Container, name: &str) -> Option<BeanView> {
 }
 
 fn beans(container: &Container) -> Value {
-    json!({ "beans": collect_views(container) })
+    let skipped: Vec<Value> = container
+        .skipped()
+        .iter()
+        .map(|skipped| {
+            json!({
+                "name": skipped.name,
+                "type_name": skipped.type_name,
+                "condition": skipped.condition,
+                "source": skipped.source,
+            })
+        })
+        .collect();
+    json!({ "beans": collect_views(container), "skipped": skipped })
 }
 
 fn overview(container: &Container) -> Overview {

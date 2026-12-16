@@ -14,8 +14,18 @@
 | **M1**（P0-1 ~ P0-5） | ✅ 已完成 | 销毁生命周期与逆序销毁、可注入 `AppContext`、`Server` + Ready 屏障、`Runner`、启停主流程重排 |
 | **M2**（P1-1、P1-3、P1-5） | ✅ 已完成 | 集合注入、构造器参数配置注入、程序化配置与测试覆盖 |
 | **M3**（P1-4） | ✅ 已完成 | `#[bean]` 工厂方法 |
-| M4（P2-1） | 待开始 | 条件装配 |
+| **M4**（P2-1） | ✅ 已完成 | 条件装配 |
 | M5（P2-3、P2-4、P3-1） | 待开始 | 配置体系、Banner/日志、装配决策报告 |
+
+M4 的落地结果（供后续对照）：
+
+- 运行时新增 `spring_core::condition`：`Condition` trait、`ConditionContext`（可读配置与"已保留的定义"）、`PropertyCondition` / `BeanCondition` / `ProfileCondition` / 组合条件 / `FnCondition`。
+- 容器在 `Container::new` 中完成解析阶段：校验 → 条件裁剪 → 建索引；被裁掉的 Bean 不实例化，`skipped()` 暴露名称与失败条件，Dashboard `/api/beans` 新增 `skipped`。
+- 注入被裁掉的 Bean 报 `ConditionNotMet`（含条件描述），而不是笼统的 MissingBean。
+- 注解：`#[conditional(property = "k")]`、`(property = "k", value = "v")`、`profile = "dev,local"`、`bean` / `missing_bean` / `single_bean`、`any(...)` / `all(...)` / `not(...)`；多个 `#[conditional]` 之间是 AND。`#[bean]` 方法上的 `#[conditional]` 作用于产出的 Bean。
+- 条件按定义顺序求值：`bean` / `missing_bean` 只能看到排在前面的 Bean（与 Go-Spring 一致），已在文档中明确。
+- 新诊断码：`E0420`（`#[conditional]` 语法错误）。
+- 测试：`crates/spring-core/tests/conditions.rs`（6 项）+ 4 项条件单元测试 + `crates/spring-codegen/tests/generate.rs` 新增 4 项；示例新增 dev/prod profile 条件 Bean。
 
 M3 的落地结果（供后续对照）：
 
@@ -113,7 +123,7 @@ Go-Spring 是**启动期反射容器**：Bean 在 `init()` 里注册进全局表
 | # | 能力 | Go-Spring | 当前实现 | 优先级 |
 |---|---|---|---|---|
 | C1 | `@Bean` 工厂方法 | Configuration 类导出子 Bean，方法参数参与注入，支持 `error` 返回 | **已实现**：`#[bean]` 实例方法，返回 `Arc<T>` / `SpringResult<Arc<T>>`，支持 `name`/`scope`/`lazy`/`primary`；父类自动成为依赖 | P1 ✅ |
-| C2 | 条件装配 | `OnProperty` / `OnBean` / `OnMissingBean` / `OnSingleBean` / `OnFunc` / `And` / `Or` / `Not` / `OnOnce` / `OnProfiles` | ❌ 完全没有 | P2 |
+| C2 | 条件装配 | `OnProperty` / `OnBean` / `OnMissingBean` / `OnSingleBean` / `OnFunc` / `And` / `Or` / `Not` / `OnOnce` / `OnProfiles` | **已实现**：`#[conditional(...)]` + `Condition` trait，容器构建期按定义顺序裁剪；未实现 `expr:` 表达式与 `OnOnce` | P2 ✅ |
 | C3 | Module / Group | 条件化批量注册、按配置字典生成 N 个实例 | ❌ | P2（先评估，见 P2-2） |
 | C4 | 测试期补充 / 覆盖 Bean | `app.Provide()` 容器级注册，与全局注册隔离 | **已实现**：`definitions_override()` 按名替换，`TestContext` 封装内存配置 + Mock，不启动 Runner/Server | P1 ✅ |
 | C5 | `DependsOn` 显式顺序 | 支持 | ❌ 只有隐式注入顺序 | P2 |
@@ -233,12 +243,14 @@ refresh 之后、Server 之前顺序执行；任意 Runner 返回错误即终止
 
 **设计**
 
-新的 `start()` 阶段机（后续 P2-1 只往 `resolve` 里加一步）：
+新的 `start()` 阶段机：
 
 ```
-load_config → build_container → resolve（条件裁剪，P2 就位后）
+load_config → build_container（内含 resolve：条件裁剪，见 P2-1）
   → refresh → run_runners → start_servers（并行 + Ready 屏障）
 ```
+
+> 条件裁剪最终落在 `Container::new` 内部（校验 → 裁剪 → 建索引），而不是 `start()` 的独立阶段：这样 `Container::new` / `TestContext` 的调用方也自动获得相同语义。
 
 新的关闭顺序：
 
@@ -361,7 +373,7 @@ SpringApplication::builder()
 
 ### P2：条件装配与配置体系
 
-#### P2-1 条件装配（L，doc 02 最大的功能缺口）
+#### P2-1 条件装配（L，doc 02 最大的功能缺口） ✅
 
 **设计**：注解形式，生成期翻译为条件闭包，启动期求值（配置值只在运行期可用，无法编译期化）。
 

@@ -4,7 +4,7 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::LitStr;
 
-use crate::ast::{AdviceKind, Bean, Construction};
+use crate::ast::{AdviceKind, Bean, ConditionSpec, Construction};
 use crate::resolve::{AdvicePlan, ResolvedModel};
 
 pub fn render(resolved: &ResolvedModel) -> String {
@@ -424,6 +424,12 @@ fn render_definition(
             let builder = builder.server(#server_ident);
         });
     }
+    if let Some(condition) = &bean.condition {
+        let condition = render_condition(condition);
+        steps.push(quote! {
+            let builder = builder.when_shared(#condition);
+        });
+    }
 
     quote! {
         fn #definition_ident() -> ::spring::BeanDefinition {
@@ -439,6 +445,54 @@ fn render_definition(
                 .source(#source_file, #source_line);
             #(#steps)*
             builder.factory(#factory_ident).build()
+        }
+    }
+}
+
+fn render_condition(spec: &ConditionSpec) -> TokenStream {
+    match spec {
+        ConditionSpec::Property { key, value: None } => {
+            let key = LitStr::new(key, Span::call_site());
+            quote!(::spring::when(::spring::on_property(#key)))
+        }
+        ConditionSpec::Property {
+            key,
+            value: Some(value),
+        } => {
+            let key = LitStr::new(key, Span::call_site());
+            let value = LitStr::new(value, Span::call_site());
+            quote!(::spring::when(::spring::on_property(#key).having_value(#value)))
+        }
+        ConditionSpec::Profile { profiles } => {
+            let profiles: Vec<LitStr> = profiles
+                .iter()
+                .map(|profile| LitStr::new(profile, Span::call_site()))
+                .collect();
+            quote!(::spring::when(::spring::on_profile([#(#profiles),*])))
+        }
+        ConditionSpec::Bean { target } => {
+            let target = LitStr::new(target, Span::call_site());
+            quote!(::spring::when(::spring::on_bean(#target)))
+        }
+        ConditionSpec::MissingBean { target } => {
+            let target = LitStr::new(target, Span::call_site());
+            quote!(::spring::when(::spring::on_missing_bean(#target)))
+        }
+        ConditionSpec::SingleBean { target } => {
+            let target = LitStr::new(target, Span::call_site());
+            quote!(::spring::when(::spring::on_single_bean(#target)))
+        }
+        ConditionSpec::All(conditions) => {
+            let conditions: Vec<TokenStream> = conditions.iter().map(render_condition).collect();
+            quote!(::spring::all(vec![#(#conditions),*]))
+        }
+        ConditionSpec::Any(conditions) => {
+            let conditions: Vec<TokenStream> = conditions.iter().map(render_condition).collect();
+            quote!(::spring::any(vec![#(#conditions),*]))
+        }
+        ConditionSpec::Not(inner) => {
+            let inner = render_condition(inner);
+            quote!(::spring::not(#inner))
         }
     }
 }

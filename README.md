@@ -20,6 +20,7 @@
   - `Option<Arc<T>>` 可选依赖
   - 集合注入：`Vec<Arc<T>>` / `HashMap<String, Arc<T>>`，支持 `auth,*,c?` 排序与过滤
   - `#[bean]` 工厂方法：配置类导出第三方类型或子 Bean，自动生成定义与访问器
+  - 条件装配：`#[conditional(...)]` 支持配置项、Bean 存在性、profile 及 `any` / `all` / `not` 组合
   - 构造器参数可绑定配置：`#[autowired(value(host = "redis.host", default = "localhost"))]`
   - 线程安全的单例创建、并发等待、循环依赖静态与运行时检测
   - `#[post_construct]` 初始化回调与 `#[pre_destroy]` 销毁回调（按创建逆序执行）
@@ -289,6 +290,10 @@ cargo spring generate --metadata-output src/generated/beans.json
 | `#[config_properties(prefix = "app")]` | 用 serde 将 `app` 子树绑定到整个结构体；可单独作为 Bean 声明 |
 | `#[aspect]` | 声明切面 Bean，扫描类中的通知方法 |
 | `#[scope("prototype")]` 或 `#[service(scope = "prototype")]` | 作用域，默认 singleton |
+| `#[conditional(property = "k")]` / `(property = "k", value = "v")` | 配置项存在或等于指定值时注册 |
+| `#[conditional(profile = "dev,local")]` | 激活的 profile 命中其一才注册 |
+| `#[conditional(bean = "x")]` / `missing_bean` / `single_bean` | 按 Bean 名或类型名判断存在性 |
+| `#[conditional(any(...))]` / `all(...)` / `not(...)` | 条件组合；多个 `#[conditional]` 之间是 AND |
 | `#[lazy]` | 延迟初始化 singleton |
 | `#[primary]` | 同类型多个候选时的首选 Bean |
 | `#[order(5)]` | 切面/通知顺序；数字小的在外层执行 |
@@ -528,6 +533,7 @@ curl -X POST -H 'X-Spring-Dashboard: 1' http://127.0.0.1:8090/api/shutdown
 | `@Component` / `@Service` / `@Repository` | `#[component]` / `#[service]` / `#[repository]` |
 | `@Configuration` | `#[configuration]` |
 | `@Bean` 方法 | `#[bean]` 实例方法（返回 `Arc<T>` 或 `SpringResult<Arc<T>>`） |
+| `@Conditional` / `@Profile` | `#[conditional(...)]` |
 | `@Autowired` 字段 | `#[inject]` |
 | `@Autowired` 构造器 | `#[autowired]` |
 | `@Qualifier("x")` | `#[inject(bean = "x")]` |
@@ -568,7 +574,9 @@ Rust 与 JVM 的运行时模型不同，以下限制是刻意保留的编译期�
    - 修改注解后必须重新生成；没有运行时动态发现。
    - 目前只支持单 crate root（存在 `src/main.rs` 时优先，否则 `src/lib.rs`），`src/bin`、`tests`、`examples` 不会扫描。
 5. **未覆盖的 Spring 能力**
-   - BeanPostProcessor、条件装配、循环依赖代理、异步方法、Web MVC 均不在当前范围。
+   - BeanPostProcessor、循环依赖代理、异步方法、Web MVC 均不在当前范围。
+   - 条件在容器构建期按定义顺序求值：条件里的 `bean` / `missing_bean` 只能看到排在前面的 Bean。被裁掉的 Bean 若被注入，启动期报 `ConditionNotMet`。
+   - 条件只提供存在性/等值/组合判断，没有 Go-Spring 的 `expr:` 表达式引擎与 `OnOnce` 缓存。
    - `#[bean]` 产出的 Bean 只按具体类型或 Bean 名注入，不参与 AOP 代理，也不能声明为 trait 对象。
    - 配置类自身不能被 AOP 代理（生成期 `E0414`）；`#[bean]` 返回的第三方类型建议写全路径，否则生成期给 `W0201` 提示。
    - `Runner` / `Server` Bean 必须是单例且不能被 AOP 代理（生成期分别报 `E0402` / `E0403`）。
@@ -617,6 +625,7 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 - 生命周期：销毁逆序、销毁失败不阻塞、关闭幂等、Runner 顺序与失败回收、Server 并行启动与 Ready 屏障、根上下文取消与注入、`run()` 阻塞语义
 - 注入：集合排序（显式顺序、`*` 通配、`name?`、缺省按名排序）、Map 收集、集合限定符与未知条目的诊断、构造器参数配置绑定
 - 工厂方法：`#[bean]` 生成定义与访问器、父 Beans 依赖、`SpringResult` 返回值、命名冲突、非配置类/非 `Arc` 返回值/无 `&self`/被代理父类的诊断
+- 条件装配：配置项存在/等值、profile、Bean 存在性、`any`/`all`/`not`、多注解 AND、按定义顺序求值、跳过 Bean 的注入报错、跳过列表与事件、注解语法错误诊断
 - 配置：`property()` 最低优先级、环境变量覆盖、`definitions_override()` 按名替换、`TestContext` 构建
 - AOP pointcut、通知链顺序、`ProceedingJoinPoint::proceed` 单次约束
 - Dashboard HTTP API：Bean 状态、实例化、刷新、404、配置脱敏、CSRF 头、SPA 页面
@@ -627,8 +636,8 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 
 ## 后续方向
 
-- 条件装配与 profile 条件
 - 配置优先级补全（CLI 参数、多 profile、JSON/properties 格式）
+- 装配决策报告、Banner 与日志接入
 - 更完整的 AspectJ pointcut / advice 参数绑定
 - 增量生成、文件监听、构建脚本集成
 - Dashboard 多实例聚合、调用耗时指标、鉴权

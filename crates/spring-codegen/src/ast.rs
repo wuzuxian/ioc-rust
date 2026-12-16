@@ -140,6 +140,19 @@ pub struct Field {
     pub source: SourceRef,
 }
 
+/// A registration condition declared with `#[conditional(...)]`.
+#[derive(Clone, Debug)]
+pub enum ConditionSpec {
+    Property { key: String, value: Option<String> },
+    Bean { target: String },
+    MissingBean { target: String },
+    SingleBean { target: String },
+    Profile { profiles: Vec<String> },
+    All(Vec<ConditionSpec>),
+    Any(Vec<ConditionSpec>),
+    Not(Box<ConditionSpec>),
+}
+
 /// A `#[bean]` factory method: the parent bean produces the child instance.
 #[derive(Clone, Debug)]
 pub struct FactoryMethod {
@@ -223,6 +236,7 @@ pub struct Bean {
     pub post_construct: Option<PostConstruct>,
     pub pre_destroy: Option<PreDestroy>,
     pub factory_method: Option<FactoryMethod>,
+    pub condition: Option<ConditionSpec>,
     pub is_runner: bool,
     pub is_server: bool,
     pub config_properties: Option<String>,
@@ -764,6 +778,14 @@ impl Scanner {
             segment.arguments = PathArguments::None;
         }
 
+        let struct_condition = match parse_conditions(&item.attrs) {
+            Ok(specs) => fold_conditions(specs),
+            Err(error) => {
+                self.push_syn_error("E0420", error);
+                None
+            }
+        };
+
         self.beans.push(Bean {
             name: bean_name,
             struct_name,
@@ -780,6 +802,7 @@ impl Scanner {
             post_construct: None,
             pre_destroy: None,
             factory_method: None,
+            condition: struct_condition,
             is_runner: false,
             is_server: false,
             config_properties,
@@ -1390,6 +1413,14 @@ impl Scanner {
             }
         }
 
+        let bean_condition = match parse_conditions(&raw.attrs) {
+            Ok(specs) => fold_conditions(specs),
+            Err(error) => {
+                self.push_syn_error("E0420", error);
+                None
+            }
+        };
+
         self.beans.push(Bean {
             name: bean_name,
             struct_name,
@@ -1413,6 +1444,7 @@ impl Scanner {
                 parent: parent_name,
                 returns_result,
             }),
+            condition: bean_condition,
             is_runner: false,
             is_server: false,
             config_properties: None,
@@ -1638,6 +1670,113 @@ fn framework_lifecycle_trait(path: &syn::Path, name: &str) -> Option<bool> {
         _ => false,
     };
     path_matches.then_some(is_runner)
+}
+
+/// Parses every `#[conditional(...)]` attribute; several attributes combine
+/// with AND.
+fn parse_conditions(attrs: &[Attribute]) -> syn::Result<Vec<ConditionSpec>> {
+    let mut specs = Vec::new();
+    for attr in attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("conditional"))
+    {
+        let Meta::List(list) = &attr.meta else {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "#[conditional] needs at least one condition, e.g. #[conditional(property = \"enable.redis\")]",
+            ));
+        };
+        let tokens = list.tokens.clone();
+        let parse =
+            syn::parse::Parser::parse2(|input: ParseStream| parse_conditional_metas(input), tokens);
+        specs.extend(parse?);
+    }
+    Ok(specs)
+}
+
+fn parse_conditional_metas(input: ParseStream) -> syn::Result<Vec<ConditionSpec>> {
+    let mut specs: Vec<ConditionSpec> = Vec::new();
+    while !input.is_empty() {
+        let ident: Ident = input.parse()?;
+        let name = ident.to_string();
+        if input.peek(Token![=]) {
+            input.parse::<Token![=]>()?;
+            let value: LitStr = input.parse()?;
+            let text = value.value();
+            match name.as_str() {
+                "property" => specs.push(ConditionSpec::Property {
+                    key: text,
+                    value: None,
+                }),
+                "value" | "having_value" => match specs.last_mut() {
+                    Some(ConditionSpec::Property { value, .. }) => *value = Some(text),
+                    _ => {
+                        return Err(syn::Error::new(
+                            value.span(),
+                            "`value` must follow a `property` condition",
+                        ));
+                    }
+                },
+                "profile" | "profiles" => specs.push(ConditionSpec::Profile {
+                    profiles: text
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|profile| !profile.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                }),
+                "bean" => specs.push(ConditionSpec::Bean { target: text }),
+                "missing_bean" => specs.push(ConditionSpec::MissingBean { target: text }),
+                "single_bean" => specs.push(ConditionSpec::SingleBean { target: text }),
+                other => {
+                    return Err(syn::Error::new(
+                        value.span(),
+                        format!(
+                            "unsupported condition `{other}`; expected property, profile, bean, missing_bean or single_bean"
+                        ),
+                    ));
+                }
+            }
+        } else {
+            let content;
+            syn::parenthesized!(content in input);
+            let inner = parse_conditional_metas(&content)?;
+            match name.as_str() {
+                "any" => specs.push(ConditionSpec::Any(inner)),
+                "all" => specs.push(ConditionSpec::All(inner)),
+                "not" => {
+                    let mut inner = inner;
+                    if inner.len() != 1 {
+                        return Err(syn::Error::new(
+                            ident.span(),
+                            "`not(...)` takes exactly one condition",
+                        ));
+                    }
+                    specs.push(ConditionSpec::Not(Box::new(inner.remove(0))));
+                }
+                other => {
+                    return Err(syn::Error::new(
+                        ident.span(),
+                        format!(
+                            "unsupported condition combinator `{other}`; expected any, all or not"
+                        ),
+                    ));
+                }
+            }
+        }
+        if input.peek(Token![,]) {
+            input.parse::<Token![,]>()?;
+        }
+    }
+    Ok(specs)
+}
+
+fn fold_conditions(mut specs: Vec<ConditionSpec>) -> Option<ConditionSpec> {
+    match specs.len() {
+        0 => None,
+        1 => specs.pop(),
+        _ => Some(ConditionSpec::All(specs)),
+    }
 }
 
 fn parse_stereo_args(attr: &Attribute) -> syn::Result<StereoArgs> {

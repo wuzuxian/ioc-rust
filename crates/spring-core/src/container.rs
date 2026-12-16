@@ -7,6 +7,7 @@ use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use crate::bean::{BeanDefinition, BeanInstance, RunnerHook, Scope, ServerHook};
+use crate::condition::ConditionContext;
 use crate::event::{now_ms, EventBus};
 use crate::lifecycle::AppContext;
 use crate::{Config, SpringError, SpringResult};
@@ -19,6 +20,7 @@ pub struct Container {
     config: Config,
     definitions: Vec<Arc<BeanDefinition>>,
     definition_index: HashMap<String, Arc<BeanDefinition>>,
+    skipped: Vec<SkippedDefinition>,
     singletons: Mutex<HashMap<String, Arc<BeanCell>>>,
     creation_order: Mutex<Vec<String>>,
     prototype_stats: Mutex<HashMap<String, PrototypeStats>>,
@@ -79,10 +81,37 @@ impl Container {
 
         definitions.sort_by_key(|definition| definition.order);
 
+        // Resolution phase: drop beans whose condition does not hold. Each
+        // condition sees the configuration and the beans kept before it.
+        let mut active: Vec<Arc<BeanDefinition>> = Vec::with_capacity(definitions.len());
+        let mut skipped: Vec<SkippedDefinition> = Vec::new();
+        for definition in definitions {
+            if let Some(condition) = &definition.condition {
+                let context = ConditionContext::new(&config, &definition.name, &active);
+                if !condition.eval(&context) {
+                    skipped.push(SkippedDefinition {
+                        name: definition.name.clone(),
+                        type_name: definition.type_name.clone(),
+                        condition: condition.describe(),
+                        source: definition.source.clone(),
+                    });
+                    continue;
+                }
+            }
+            active.push(definition);
+        }
+
+        let definition_index: HashMap<String, Arc<BeanDefinition>> = active
+            .iter()
+            .map(|definition| (definition.name.clone(), definition.clone()))
+            .collect();
+        let definitions = active;
+
         let container = Self {
             config,
             definitions,
             definition_index,
+            skipped,
             singletons: Mutex::new(HashMap::new()),
             creation_order: Mutex::new(Vec::new()),
             prototype_stats: Mutex::new(HashMap::new()),
@@ -98,6 +127,16 @@ impl Container {
                 format!(
                     "registered {} as {} ({})",
                     definition.name, definition.effective_type_name, definition.source
+                ),
+            );
+        }
+        for skipped in &container.skipped {
+            container.events.emit(
+                "bean_deleted",
+                Some(skipped.name.clone()),
+                format!(
+                    "dropped {} ({}) because {} is not satisfied",
+                    skipped.name, skipped.type_name, skipped.condition
                 ),
             );
         }
@@ -133,12 +172,23 @@ impl Container {
     }
 
     pub fn definition(&self, name: &str) -> SpringResult<Arc<BeanDefinition>> {
+        if let Some(skipped) = self.skipped.iter().find(|skipped| skipped.name == name) {
+            return Err(SpringError::condition_not_met(
+                name,
+                skipped.condition.clone(),
+            ));
+        }
         self.definition_index
             .get(name)
             .cloned()
             .ok_or_else(|| SpringError::MissingBean {
                 name: name.to_string(),
             })
+    }
+
+    /// Definitions dropped by their condition, with the condition that failed.
+    pub fn skipped(&self) -> &[SkippedDefinition] {
+        &self.skipped
     }
 
     pub fn contains_definition(&self, name: &str) -> bool {
@@ -696,6 +746,15 @@ struct PrototypeStats {
     last_created_at: Option<u64>,
     last_duration_ms: Option<f64>,
     last_error: Option<String>,
+}
+
+/// A definition removed during the resolution phase.
+#[derive(Clone, Debug)]
+pub struct SkippedDefinition {
+    pub name: String,
+    pub type_name: String,
+    pub condition: String,
+    pub source: String,
 }
 
 #[derive(Clone, Debug)]

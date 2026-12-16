@@ -354,12 +354,28 @@ fn __spring_factory_14(
 fn __spring_factory_15(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::DevBanner;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_16(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::ProdGuard;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_17(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let __spring_parent: std::sync::Arc<crate::beans::InfraConfig> = ctx.require("infraConfig")?;
     let __spring_bean = __spring_parent.connection_pool();
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> = __spring_bean;
     Ok(__spring_instance)
 }
-fn __spring_factory_16(
+fn __spring_factory_18(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let __spring_parent: std::sync::Arc<crate::beans::InfraConfig> = ctx.require("infraConfig")?;
@@ -630,6 +646,34 @@ fn __spring_definition_14() -> ::spring::BeanDefinition {
     builder.factory(__spring_factory_14).build()
 }
 fn __spring_definition_15() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("devBanner")
+        .type_name("DevBanner")
+        .effective_type_name("DevBanner")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(15i32)
+        .type_id(std::any::TypeId::of::<crate::beans::DevBanner>())
+        .source("src/beans.rs", 288u32);
+    let builder = builder.when_shared(::spring::when(::spring::on_profile(["dev"])));
+    builder.factory(__spring_factory_15).build()
+}
+fn __spring_definition_16() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("prodGuard")
+        .type_name("ProdGuard")
+        .effective_type_name("ProdGuard")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(16i32)
+        .type_id(std::any::TypeId::of::<crate::beans::ProdGuard>())
+        .source("src/beans.rs", 299u32);
+    let builder = builder.when_shared(::spring::when(::spring::on_profile(["prod"])));
+    builder.factory(__spring_factory_16).build()
+}
+fn __spring_definition_17() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("connectionPool")
         .type_name("ConnectionPool")
         .effective_type_name("ConnectionPool")
@@ -637,13 +681,13 @@ fn __spring_definition_15() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(true)
-        .order(15i32)
+        .order(17i32)
         .type_id(std::any::TypeId::of::<crate::beans::ConnectionPool>())
         .source("src/beans.rs", 259u32);
     let builder = builder.dependencies(["infraConfig"]);
-    builder.factory(__spring_factory_15).build()
+    builder.factory(__spring_factory_17).build()
 }
-fn __spring_definition_16() -> ::spring::BeanDefinition {
+fn __spring_definition_18() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("auditSink")
         .type_name("AuditSink")
         .effective_type_name("AuditSink")
@@ -651,15 +695,15 @@ fn __spring_definition_16() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(16i32)
+        .order(18i32)
         .type_id(std::any::TypeId::of::<crate::beans::AuditSink>())
         .source("src/beans.rs", 266u32);
     let builder = builder.dependencies(["infraConfig"]);
-    builder.factory(__spring_factory_16).build()
+    builder.factory(__spring_factory_18).build()
 }
 #[doc = r" Generated bean definitions. Register with `SpringApplication`."]
 pub fn definitions() -> Vec<::spring::BeanDefinition> {
-    let mut definitions = Vec::with_capacity(17usize);
+    let mut definitions = Vec::with_capacity(19usize);
     definitions.extend(::greeting_lib::generated::definitions());
     definitions.push(__spring_definition_0());
     definitions.push(__spring_definition_1());
@@ -678,6 +722,8 @@ pub fn definitions() -> Vec<::spring::BeanDefinition> {
     definitions.push(__spring_definition_14());
     definitions.push(__spring_definition_15());
     definitions.push(__spring_definition_16());
+    definitions.push(__spring_definition_17());
+    definitions.push(__spring_definition_18());
     definitions
 }
 pub fn get_greeting_service(
@@ -754,6 +800,16 @@ pub fn get_pool_reporter(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::PoolReporter>> {
     ctx.require::<crate::beans::PoolReporter>("poolReporter")
+}
+pub fn get_dev_banner(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::DevBanner>> {
+    ctx.require::<crate::beans::DevBanner>("devBanner")
+}
+pub fn get_prod_guard(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::ProdGuard>> {
+    ctx.require::<crate::beans::ProdGuard>("prodGuard")
 }
 pub fn get_connection_pool(
     ctx: &::spring::Container,

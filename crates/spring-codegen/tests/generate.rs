@@ -1156,3 +1156,119 @@ impl Tracer {
     let directory = project(source);
     assert_error(&outcome(&directory), "E0414");
 }
+
+const CONDITIONAL_SOURCE: &str = r#"
+use spring::prelude::*;
+
+#[service]
+pub struct Always;
+
+#[service]
+#[conditional(property = "enable.cache")]
+#[conditional(profile = "dev,local")]
+pub struct Cache;
+
+#[service]
+#[conditional(property = "mode", value = "redis")]
+pub struct RedisStore;
+
+#[service]
+#[conditional(any(property = "a", bean = "cache"))]
+pub struct Either;
+
+#[service]
+#[conditional(all(property = "feature.x", not(profile = "prod")))]
+pub struct Guarded;
+
+#[service]
+#[conditional(missing_bean = "RedisStore")]
+#[conditional(single_bean = "Always")]
+pub struct Fallback;
+
+pub struct Pool;
+
+#[configuration]
+pub struct Infra;
+
+impl Infra {
+    #[bean]
+    #[conditional(property = "enable.pool")]
+    pub(crate) fn pool(&self) -> Arc<Pool> {
+        Arc::new(Pool)
+    }
+}
+"#;
+
+#[test]
+fn conditional_attributes_render_conditions() {
+    let directory = project(CONDITIONAL_SOURCE);
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+
+    // Two #[conditional] attributes on one bean combine with AND.
+    assert!(
+        code.contains("::spring::all(vec![::spring::when(::spring::on_property(\"enable.cache\"))"),
+        "{code}"
+    );
+    assert!(code.contains("on_profile([\"dev\",\"local\"])"), "{code}");
+    assert!(
+        code.contains("on_property(\"mode\").having_value(\"redis\")"),
+        "{code}"
+    );
+    assert!(code.contains("::spring::any(vec!["), "{code}");
+    assert!(code.contains("::spring::all(vec!["), "{code}");
+    assert!(code.contains("::spring::not("), "{code}");
+    assert!(code.contains("on_missing_bean(\"RedisStore\")"), "{code}");
+    assert!(code.contains("on_single_bean(\"Always\")"), "{code}");
+
+    // The #[bean] product inherits the condition written on its method.
+    let pool = code
+        .split("crate::beans::Pool")
+        .nth(1)
+        .expect("product factory should exist");
+    assert!(pool.contains("on_property(\"enable.pool\")"), "{pool}");
+}
+
+#[test]
+fn unknown_condition_keyword_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service]
+#[conditional(bogus = "x")]
+pub struct Thing;
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0420");
+}
+
+#[test]
+fn conditional_without_arguments_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service]
+#[conditional]
+pub struct Thing;
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0420");
+}
+
+#[test]
+fn standalone_value_condition_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service]
+#[conditional(value = "prod")]
+pub struct Thing;
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0420");
+}

@@ -86,6 +86,7 @@ macro_rules! passthrough_annotations {
 
 passthrough_annotations!(
     bean,
+    conditional,
     autowired,
     post_construct,
     pre_destroy,
