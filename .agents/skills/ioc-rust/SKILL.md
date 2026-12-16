@@ -1,0 +1,171 @@
+---
+name: ioc-rust
+description: 在本仓库（Rust Spring：编译期代码生成的 IoC/AOP/配置框架）里新增 Bean、注入依赖、配置生命周期与条件装配、排查装配错误或修改代码生成器时使用。触发词：ioc-rust、Rust Spring、cargo spring、Bean 注册、依赖注入、代码生成、generated/mod.rs、wiring report。
+---
+
+# Rust Spring（ioc-rust）
+
+一个用 Rust 实现、**编译期代码生成**的 Spring 风格框架：注解只是惰性元数据，`cargo spring generate` 扫描源码、静态校验依赖图并生成显式的装配代码（`src/generated/mod.rs`），运行时只执行生成的工厂函数，没有反射。
+
+## 先记住三条规则
+
+1. **改完注解必须重新生成**：`cargo spring generate --manifest-path <crate>/Cargo.toml`（或 `cargo spring dev`）。不重新生成，运行的是旧装配。
+2. **改完框架代码要重建正确的产物**：改 `spring-core` 后如果只 `cargo build -p cargo-spring`，示例二进制 `target/debug/hello-spring` 仍是旧的——会得到「改动没生效」的假象。跑示例前先 `cargo build -p hello-spring`。
+3. **生成文件不要手改**：`src/generated/mod.rs` 与 `beans.json` 由 CLI 维护并提交进仓库；修改注解后两者都要重新生成。
+
+常用命令：
+
+```bash
+cargo test --workspace                                   # 全部测试
+cargo check -p hello-spring                              # 编译示例（验证生成代码可编译）
+cargo spring check --manifest-path examples/hello-spring/Cargo.toml   # 只校验不写文件
+cargo spring generate --manifest-path examples/hello-spring/Cargo.toml --report out/wiring.md
+cargo fmt --all && cargo clippy --workspace --all-targets
+```
+
+## 写一个 Bean
+
+```rust
+use spring::prelude::*;
+
+#[service]                        // component / service / repository / controller / configuration / aspect
+pub struct GreetingServiceImpl {
+    #[inject]                     // Arc<T>、Option<Arc<T>>、Vec<Arc<T>>、HashMap<String, Arc<T>>
+    pub(crate) repo: Arc<dyn Repo>,
+    #[inject(beans = "a,*,c?")]   // 集合排序：显式顺序、* 为其余 Bean（按名排序）、name? 可缺失
+    pub(crate) filters: Vec<Arc<dyn Filter>>,
+    #[value("greeting.prefix", default = "dear")]
+    pub(crate) prefix: String,
+}
+```
+
+- 字段注入要求字段 `pub` 或 `pub(crate)`（生成代码在 `src/generated` 模块里）。
+- `#[inject(bean = "name")]` 按 Bean 名限定；不写则按类型匹配，多候选时用 `#[primary]`。
+- `#[service(scope = "prototype", lazy, primary)]` 可写在同一行。
+- 注入 AOP 代理过的 Bean 时只能用 `Arc<dyn Trait>`，不能用具体类型。
+
+### 构造器注入
+
+```rust
+impl S {
+    #[autowired]
+    pub(crate) fn new(repo: Arc<Repo>) -> Self { ... }
+
+    // Rust 不允许属性宏出现在函数参数上，所以配置绑定写在构造器注解里：
+    #[autowired(value(attempts = "retry.attempts", default = 3))]
+    pub(crate) fn with_config(attempts: u32) -> Self { ... }
+}
+```
+
+### `#[bean]` 工厂方法（导出第三方类型/子 Bean）
+
+```rust
+#[configuration]
+pub struct InfraConfig { #[value("db.pool", default = 4)] pub(crate) pool: u32 }
+
+impl InfraConfig {
+    #[bean(primary)]            // 默认 Bean 名 = 方法名转驼峰（connection_pool -> connectionPool）
+    pub(crate) fn connection_pool(&self) -> Arc<Pool> { ... }
+
+    #[bean(name = "auditSink")]
+    pub(crate) fn audit_sink(&self) -> SpringResult<Arc<AuditSink>> { ... }
+}
+```
+
+- 必须挂在 `#[configuration]` 类上，方法 `&self`、非泛型/async、返回 `Arc<T>` 或 `SpringResult<Arc<T>>`。
+- 父配置类自动成为子 Bean 的依赖；配置类本身不能被 AOP 代理（`E0414`）。
+- 返回类型若写短名且不是本 crate 内的类型，会提示 `W0201`——请写全路径（如 `reqwest::Client`）。
+
+## 生命周期与启停
+
+- `#[post_construct]`：构造完成、发布前调用；可返回 `()` 或 `Result`。
+- `#[pre_destroy]`：容器关闭时**按创建逆序**调用；只能 `&self`，失败只记事件不阻塞退出。
+- 一次性初始化：`impl Runner for X { fn run(&self, ctx: &AppContext) -> SpringResult<()> }`，按定义顺序执行，失败终止启动。
+- 长期服务：`impl Server for X { fn run(&self, ctx: AppContext, ready: ReadySignal) -> SpringResult<()>; fn stop(&self) -> SpringResult<()> }`，并行启动，必须 `ready.trigger_and_wait()` 触发就绪屏障；所有 Server Ready 后启动才算完成。
+- 可注入 `Arc<AppContext>`（内置 Bean 名 `appContext`）：`ctx.cancelled()` / `ctx.wait_timeout(d)` / `ctx.is_cancelled()`；关闭第一步就 cancel。
+- 启动顺序：配置 → 容器（含条件裁剪）→ refresh → Runner → Server（并行 + Ready）→ `run()` 阻塞到信号（或 `start()`/`run_async()` 交还控制权）。
+- 关闭顺序：cancel 上下文 → 停 Server → 等线程 → 逆序销毁 → `closed`。
+
+## 条件装配
+
+```rust
+#[conditional(property = "enable.cache")]                 // 配置项存在
+#[conditional(property = "mode", value = "redis")]        // 等于某值
+#[conditional(profile = "dev,local")]
+#[conditional(bean = "Cache")] / missing_bean / single_bean
+#[conditional(any(...))] / #[conditional(all(...))] / #[conditional(not(...))]
+```
+
+- 多个 `#[conditional]` 之间是 AND；条件在容器构建期**按定义顺序**求值，`bean`/`missing_bean` 只能看到排在前面的 Bean。
+- 被裁掉的 Bean 不实例化；注入它会得到 `ConditionNotMet`（含条件描述），而不是 `MissingBean`。
+- `#[bean]` 方法上的 `#[conditional]` 作用于产出的子 Bean。
+
+## 配置
+
+优先级（低 → 高）：`property()` < 基础文件 < Profile 文件 < `spring.config.import` < `SPRING_*` 环境变量 < `-Dkey=value`。
+
+- 默认读 `./conf/app.*`，不存在时回退 `./application.*`；支持 `.toml` / `.json` / `.properties`。
+- `SpringApplication::builder().config_dir(dir).profiles(["dev", "local"]).property("k", "v").banner("...")`。
+- 环境变量：`SPRING_` 前缀 + 大写，`__` 表示层级分隔。**配置键本身以 `spring.` 开头时是双前缀**：`spring.dashboard.port` → `SPRING_SPRING__DASHBOARD__PORT`。
+- `spring.app.config.dir` 改写配置目录；`spring.config.import` 一层导入。
+- 读取：`ctx.config().get::<T>("k")` / `get_optional` / `get_or` / `bind::<T>("prefix")`。
+
+## AOP
+
+- `#[aspect(order = N)]` + `#[before|after_returning|after_throwing|after|around("Pointcut")]`。
+- 只对实现了**本地 trait** 的 Bean 生效；被通知的方法必须返回 `SpringResult<T>`；方法不能泛型、async、`&mut self` 或返回借用值。
+- pointcut：`*`、`GreetingService.greet`、`beanName.*`、`Impl.greet`、`execution(* GreetingService.*(..))`，可用 `||` 连接。
+- 代理类型在生成文件里可见（`XxxProxy`），必须按 trait 注入。
+
+## 排错速查
+
+| 现象 / 诊断 | 含义与处理 |
+| --- | --- |
+| `E0014` / `E0015` | `#[inject]` / `#[value]` 注解写法错误 |
+| `E0211` / `E0212` | 注入点类型不合法，见「注入类型」说明 |
+| `E0220` | 按名注入找不到 Bean（或库未导出该 Bean） |
+| `E0221` / `E0222` | 找不到实现该 trait / 该类型的 Bean |
+| `E0228` | 多个候选无法抉择：加 `#[primary]` 或 `#[inject(bean = "x")]` |
+| `E0230` | 生成期检测到循环依赖（当前不支持打破） |
+| `E0250` / `E0251` / `E0252` | 集合注入的条目/通配符/限定符错误 |
+| `E0401` | `#[pre_destroy]` 签名/可见性错误（必须 `&self`） |
+| `E0402` / `E0403` | Runner/Server Bean 被代理或非单例 |
+| `E0405` | `#[autowired(value(...))]` 绑定到不存在的参数 |
+| `E0410`–`E0414` | `#[bean]` 方法签名/返回值/父类不是 `#[configuration]`/父类被代理 |
+| `E0420` | `#[conditional]` 语法错误 |
+| 启动期 `ConditionNotMet` | 注入的 Bean 被条件裁掉了；看错误里的条件描述，或 `container.skipped()` / Dashboard `/api/beans` 的 `skipped` |
+| 启动期 `CircularDependency` | 运行时循环（生成期一般已拦住） |
+| 端口先开 / 未就绪 | Dashboard 现在是 Server，在 `refresh()` 之后才绑定；若仍遇到检查自定义 Server 是否在 listen 后才 `trigger_and_wait()` |
+
+## 装配报告（不用重放启动日志）
+
+```bash
+cargo spring generate --manifest-path examples/hello-spring/Cargo.toml --report examples/hello-spring/docs/wiring-report.md
+```
+
+报告列出每个 Bean 的条件、依赖、配置键，以及每个注入点的候选集、选中项和原因（`only candidate` / `primary candidate` / `explicit bean name` / `explicit order tag` / `bean-name order`）。示例产物见 `examples/hello-spring/docs/wiring-report.md`。
+
+## 代码地图
+
+| 内容 | 位置 |
+| --- | --- |
+| 运行时容器、生命周期、条件、配置、AOP、Dashboard | `crates/spring-core/src/{container,lifecycle,condition,config,aop,dashboard,app,bean}.rs` |
+| 注解（纯元数据，pass-through） | `crates/spring-macros/src/lib.rs` |
+| 扫描 / 解析 / 生成 | `crates/spring-codegen/src/{ast,resolve,emit,report,metadata,imports,pointcut}.rs` |
+| CLI | `crates/cargo-spring/src/main.rs` |
+| 门面（用户只依赖它） | `crates/spring/src/lib.rs` |
+| 示例 | `examples/hello-spring`（应用）、`examples/greeting-lib`（导出 Bean 的库） |
+| 文档 | `README.md`、`docs/improvement-plan.md`、`docs/user-interface.md`、参考文档 `docs/spring-go/` |
+
+## 测试怎么写
+
+- 代码生成测试：`crates/spring-codegen/tests/generate.rs`，用 `project(源码)` + `outcome(&dir)` 断言 `outcome.code`（常先 `compact()` 去空白）与 `outcome.diagnostics` 的 `code`。
+- 运行时测试：`crates/spring-core/tests/*.rs`（`lifecycle.rs`、`conditions.rs`、`config_layers.rs`、`testing.rs`、`dashboard.rs`），用 `BeanDefinition::builder(...).factory(...)` 直接构造定义，或 `TestContext::builder()` 做隔离测试。
+- 改完生成器后要跑 `cargo spring generate` 重新生成示例产物，否则 `cargo check -p hello-spring` 验证的是旧代码。
+
+## 已知限制
+
+- 循环依赖：生成期报错，不支持 `Lazy<T>` 打破（计划中的 backlog）。
+- AOP 仅限本地 trait 的同步方法；`#[bean]` 产出的 Bean 不参与代理。
+- 条件没有 `expr:` 表达式引擎，用 `#[conditional]` 内置条件或 `FnCondition`。
+- 配置不支持 YAML（需额外依赖）；日志仅有 EventBus，未接 `tracing`。
