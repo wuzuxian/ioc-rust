@@ -26,6 +26,8 @@ pub struct SpringApplication {
     config_required: bool,
     profile: Option<String>,
     definitions: Vec<BeanDefinition>,
+    overrides: Vec<BeanDefinition>,
+    properties: Vec<(String, String)>,
     dashboard: DashboardPreference,
     creation_timeout: Duration,
     shutdown_timeout: Option<Duration>,
@@ -45,6 +47,8 @@ impl Default for SpringApplication {
             config_required: false,
             profile: None,
             definitions: Vec::new(),
+            overrides: Vec::new(),
+            properties: Vec::new(),
             dashboard: DashboardPreference::Auto,
             creation_timeout: Duration::from_secs(30),
             shutdown_timeout: None,
@@ -84,6 +88,20 @@ impl SpringApplication {
         self
     }
 
+    /// Replaces definitions by name (or appends new ones). Intended for tests
+    /// that swap a real bean for a mock without touching the generated wiring.
+    pub fn definitions_override(mut self, overrides: Vec<BeanDefinition>) -> Self {
+        self.overrides = overrides;
+        self
+    }
+
+    /// Sets a configuration value with the lowest precedence: files and
+    /// environment variables still win.
+    pub fn property(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.properties.push((key.into(), value.into()));
+        self
+    }
+
     pub fn dashboard(mut self, port: u16) -> Self {
         self.dashboard = DashboardPreference::Enabled(port);
         self
@@ -115,8 +133,7 @@ impl SpringApplication {
     /// runners or starting servers. Useful for unit tests and embedding.
     pub fn build(self) -> SpringResult<Arc<Container>> {
         let config = self.load_config()?;
-        let mut definitions = lifecycle::builtin_definitions();
-        definitions.extend(self.definitions);
+        let definitions = merged_definitions(self.definitions, self.overrides);
         Container::new(config, definitions)
             .map(|container| Arc::new(container.with_creation_timeout(self.creation_timeout)))
     }
@@ -126,8 +143,7 @@ impl SpringApplication {
     pub fn start(self) -> SpringResult<StartedApplication> {
         let config = self.load_config()?;
         let dashboard_options = self.resolve_dashboard_options(&config)?;
-        let mut definitions = lifecycle::builtin_definitions();
-        definitions.extend(self.definitions);
+        let definitions = merged_definitions(self.definitions, self.overrides);
         let container = Arc::new(
             Container::new(config, definitions)?.with_creation_timeout(self.creation_timeout),
         );
@@ -230,7 +246,14 @@ impl SpringApplication {
         } else {
             Config::load_optional(&self.config_file, self.profile.as_deref())?
         };
-        Ok(config.with_env("SPRING_"))
+        let mut config = config.with_env("SPRING_");
+        if !self.properties.is_empty() {
+            for (key, value) in &self.properties {
+                config.set_default_str(key, value);
+            }
+            config.push_source("properties");
+        }
+        Ok(config)
     }
 
     fn resolve_dashboard_options(&self, config: &Config) -> SpringResult<Option<DashboardOptions>> {
@@ -255,6 +278,25 @@ impl SpringApplication {
             }
         }
     }
+}
+
+/// Prepends the built-in definitions, then applies overrides by bean name.
+pub(crate) fn merged_definitions(
+    definitions: Vec<BeanDefinition>,
+    overrides: Vec<BeanDefinition>,
+) -> Vec<BeanDefinition> {
+    let mut merged = lifecycle::builtin_definitions();
+    merged.extend(definitions);
+    for override_definition in overrides {
+        match merged
+            .iter_mut()
+            .find(|definition| definition.name == override_definition.name)
+        {
+            Some(slot) => *slot = override_definition,
+            None => merged.push(override_definition),
+        }
+    }
+    merged
 }
 
 fn run_runners(container: &Arc<Container>) -> SpringResult<()> {

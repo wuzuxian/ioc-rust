@@ -18,6 +18,8 @@
   - `singleton` / `prototype` 作用域，`lazy`、`primary` 语义
   - 字段注入、构造器注入、按类型/按 Bean 名限定注入
   - `Option<Arc<T>>` 可选依赖
+  - 集合注入：`Vec<Arc<T>>` / `HashMap<String, Arc<T>>`，支持 `auth,*,c?` 排序与过滤
+  - 构造器参数可绑定配置：`#[autowired(value(host = "redis.host", default = "localhost"))]`
   - 线程安全的单例创建、并发等待、循环依赖静态与运行时检测
   - `#[post_construct]` 初始化回调与 `#[pre_destroy]` 销毁回调（按创建逆序执行）
 - **应用启停**
@@ -32,6 +34,8 @@
 - **配置**
   - TOML 文件、profile 覆盖、环境变量覆盖
   - `#[value("key", default = ...)]` 字段注入
+  - `SpringApplication::property()` 最低优先级默认值、`definitions_override()` 按名替换 Bean
+  - `TestContext` 门面：内存配置 + Mock 覆盖，不启动 Runner/Server
   - `#[config_properties(prefix = "app")]` + serde 整结构绑定
   - Dashboard 配置树自动脱敏
 - **CLI / 代码生成**
@@ -296,9 +300,11 @@ cargo spring generate --metadata-output src/generated/beans.json
 | --- | --- |
 | `#[inject]` | 按字段类型注入；类型为 trait object 时按“实现了该 trait 的 Bean”解析 |
 | `#[inject(bean = "foo")]` | 显式指定候选 Bean |
+| `#[inject(beans = "a,*,c?")]` | 集合注入的排序与过滤：`*` 为其余 Bean（按名排序），`name?` 允许缺失 |
 | `#[value("key")]` | 注入配置；缺失时报错 |
 | `#[value("key", default = 8080)]` | 缺失时使用默认值，支持字符串/数字/布尔及普通 Rust 表达式 |
-| `#[autowired]` | 标注构造器；参数按类型注入。构造器参数目前只支持 Bean 依赖，不支持配置值 |
+| `#[autowired]` | 标注构造器；参数按类型注入（含集合类型） |
+| `#[autowired(value(p = "key", default = ...))]` | 把配置值绑定到构造器的具名参数。Rust 不允许属性宏出现在函数参数上，因此绑定写在构造器注解里 |
 | `#[post_construct]` | 构造完成、发布到容器前调用；支持 `()` 或返回可 `Display` 错误的 `Result` |
 
 字段注入要求字段至少有 `pub(crate)` 可见性，因为生成代码位于同 crate 的 `src/generated` 模块中。构造器注入没有这个限制。
@@ -523,6 +529,8 @@ curl -X POST -H 'X-Spring-Dashboard: 1' http://127.0.0.1:8090/api/shutdown
 | `@Autowired` 字段 | `#[inject]` |
 | `@Autowired` 构造器 | `#[autowired]` |
 | `@Qualifier("x")` | `#[inject(bean = "x")]` |
+| `List<T>` / `Map<String,T>` 注入 | `Vec<Arc<T>>` / `HashMap<String, Arc<T>>` + `#[inject(beans = "...")]` |
+| `TagArg("${key:=default}")` 构造器配置 | `#[autowired(value(param = "key", default = ...))]` |
 | `@Value("${x:default}")` | `#[value("x", default = ...)]` |
 | `@ConfigurationProperties` | `#[config_properties(prefix = "x")]` + `serde::Deserialize` |
 | `@Scope("prototype")` | `#[scope("prototype")]` |
@@ -603,6 +611,8 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 - 配置读取、profile 覆盖、环境变量、serde 绑定、脱敏
 - 单例并发创建、prototype、lazy、失败缓存、`primary`、循环依赖
 - 生命周期：销毁逆序、销毁失败不阻塞、关闭幂等、Runner 顺序与失败回收、Server 并行启动与 Ready 屏障、根上下文取消与注入、`run()` 阻塞语义
+- 注入：集合排序（显式顺序、`*` 通配、`name?`、缺省按名排序）、Map 收集、集合限定符与未知条目的诊断、构造器参数配置绑定
+- 配置：`property()` 最低优先级、环境变量覆盖、`definitions_override()` 按名替换、`TestContext` 构建
 - AOP pointcut、通知链顺序、`ProceedingJoinPoint::proceed` 单次约束
 - Dashboard HTTP API：Bean 状态、实例化、刷新、404、配置脱敏、CSRF 头、SPA 页面
 - 代码生成：IoC/AOP/配置装配、缺失依赖、循环、非 `SpringResult` 通知、私有字段、嵌套模块、生成文件排除、未匹配 pointcut

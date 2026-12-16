@@ -16,6 +16,10 @@ enabled = true
 [request]
 prefix = "req"
 
+[retry]
+attempts = 5
+delay-ms = 100
+
 [app]
 name = "Hello Spring"
 version = "0.1.0"

@@ -25,6 +25,16 @@ fn main() -> SpringResult<()> {
     let announcer = generated::get_greeting_announcer(&ctx)?;
     println!("{}", announcer.announce());
 
+    let pipeline = generated::get_greeting_pipeline(&ctx)?;
+    println!("pipeline order: {:?}", pipeline.order());
+    println!("pipeline output: {}", pipeline.run("  hello pipeline  "));
+
+    let retry = generated::get_retry_policy(&ctx)?;
+    println!(
+        "retry policy: {} attempts, {}ms delay",
+        retry.attempts, retry.delay_ms
+    );
+
     let first = generated::get_request_id(&ctx)?;
     let second = generated::get_request_id(&ctx)?;
     println!(

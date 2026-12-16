@@ -750,3 +750,200 @@ impl Cache {
     let directory = project(source);
     assert_error(&outcome(&directory), "E0401");
 }
+
+const COLLECTION_SOURCE: &str = r#"
+use std::collections::HashMap;
+use spring::prelude::*;
+
+pub trait Filter: Send + Sync {
+    fn label(&self) -> &'static str;
+}
+
+#[service(name = "tracing")]
+pub struct TracingFilter;
+impl Filter for TracingFilter {
+    fn label(&self) -> &'static str { "tracing" }
+}
+
+#[service(name = "auth")]
+pub struct AuthFilter;
+impl Filter for AuthFilter {
+    fn label(&self) -> &'static str { "auth" }
+}
+
+#[service(name = "recovery")]
+pub struct RecoveryFilter;
+impl Filter for RecoveryFilter {
+    fn label(&self) -> &'static str { "recovery" }
+}
+
+#[service]
+pub struct Chain {
+    #[inject(beans = "auth,*,recovery?")]
+    pub(crate) filters: Vec<Arc<dyn Filter>>,
+}
+
+#[service]
+pub struct Registry {
+    #[inject]
+    pub(crate) handlers: HashMap<String, Arc<dyn Filter>>,
+}
+
+#[service]
+pub struct Ordered {
+    #[inject]
+    pub(crate) all: Vec<Arc<dyn Filter>>,
+}
+"#;
+
+#[test]
+fn collection_injection_orders_by_tag_and_name() {
+    let directory = project(COLLECTION_SOURCE);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("code should be generated"));
+
+    let chain = code
+        .split("crate::beans::Chain")
+        .nth(1)
+        .expect("Chain factory should exist");
+    let auth = chain.find("ctx.require(\"auth\")").expect("auth in chain");
+    let tracing = chain
+        .find("ctx.require(\"tracing\")")
+        .expect("tracing in chain");
+    let recovery = chain
+        .find("ctx.require(\"recovery\")")
+        .expect("recovery in chain");
+    assert!(auth < tracing && tracing < recovery, "{chain}");
+
+    // No tag: bean-name order, not declaration order.
+    let ordered = code
+        .split("crate::beans::Ordered")
+        .nth(1)
+        .expect("Ordered factory should exist");
+    let auth = ordered.find("ctx.require(\"auth\")").unwrap();
+    let recovery = ordered.find("ctx.require(\"recovery\")").unwrap();
+    let tracing = ordered.find("ctx.require(\"tracing\")").unwrap();
+    assert!(auth < recovery && recovery < tracing, "{ordered}");
+
+    assert!(code.contains("std::collections::HashMap::from"), "{code}");
+}
+
+#[test]
+fn collection_bean_qualifier_is_rejected() {
+    let source = r#"
+use std::collections::HashMap;
+use spring::prelude::*;
+
+#[service]
+pub struct One;
+
+#[service]
+pub struct Holder {
+    #[inject(bean = "one")]
+    pub(crate) items: Vec<Arc<One>>,
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0252");
+}
+
+#[test]
+fn collection_unknown_entry_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service]
+pub struct One;
+
+#[service]
+pub struct Holder {
+    #[inject(beans = "missing")]
+    pub(crate) items: Vec<Arc<One>>,
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0250");
+}
+
+#[test]
+fn collection_wildcard_must_appear_once() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service]
+pub struct One;
+
+#[service]
+pub struct Holder {
+    #[inject(beans = "*,*")]
+    pub(crate) items: Vec<Arc<One>>,
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0251");
+}
+
+#[test]
+fn constructor_parameters_can_bind_configuration() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service]
+pub struct Repo;
+
+#[service]
+pub struct RedisClient {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) repo: Arc<Repo>,
+}
+
+impl RedisClient {
+    #[autowired(value(host = "redis.host", default = "localhost"), value(port = "redis.port", default = 6379))]
+    pub(crate) fn new(host: String, port: u16, repo: Arc<Repo>) -> Self {
+        Self { host, port, repo }
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("code should be generated"));
+    assert!(
+        code.contains("get_or_json::<String>(\"redis.host\""),
+        "{code}"
+    );
+    assert!(code.contains("\"\\\"localhost\\\"\""), "{code}");
+    assert!(code.contains("get_or_json::<u16>(\"redis.port\""), "{code}");
+    assert!(code.contains("6379"), "{code}");
+    assert!(code.contains("ctx.require(\"repo\")"), "{code}");
+
+    let bean = outcome
+        .beans
+        .iter()
+        .find(|bean| bean.name == "redisClient")
+        .expect("redisClient should be generated");
+    assert!(bean.dependencies.contains(&"repo".to_string()), "{bean:?}");
+}
+
+#[test]
+fn constructor_config_binding_to_unknown_parameter_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service]
+pub struct RedisClient {
+    pub(crate) host: String,
+}
+
+impl RedisClient {
+    #[autowired(value(nope = "redis.host"))]
+    pub(crate) fn new(host: String) -> Self {
+        Self { host }
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0405");
+}

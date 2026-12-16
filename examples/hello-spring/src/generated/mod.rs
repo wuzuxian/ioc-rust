@@ -252,6 +252,73 @@ fn __spring_factory_7(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
+fn __spring_factory_8(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::TrimFilter;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_9(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::MarkFilter;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_10(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::CounterFilter;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_11(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::GreetingPipeline {
+        filters: vec![
+            {
+                let __spring_dependency: std::sync::Arc<crate::beans::TrimFilter> =
+                    ctx.require("trimFilter")?;
+                let __spring_dependency: std::sync::Arc<dyn crate::beans::GreetingFilter> =
+                    __spring_dependency;
+                __spring_dependency
+            },
+            {
+                let __spring_dependency: std::sync::Arc<crate::beans::CounterFilter> =
+                    ctx.require("counterFilter")?;
+                let __spring_dependency: std::sync::Arc<dyn crate::beans::GreetingFilter> =
+                    __spring_dependency;
+                __spring_dependency
+            },
+            {
+                let __spring_dependency: std::sync::Arc<crate::beans::MarkFilter> =
+                    ctx.require("markFilter")?;
+                let __spring_dependency: std::sync::Arc<dyn crate::beans::GreetingFilter> =
+                    __spring_dependency;
+                __spring_dependency
+            },
+        ],
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_12(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::RetryPolicy::new(
+        ctx.config().get_or_json::<u32>("retry.attempts", "3")?,
+        ctx.config().get_or_json::<u64>("retry.delay-ms", "250")?,
+    );
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
 fn __spring_destroy_0(instance: &::spring::BeanInstance) -> ::spring::SpringResult<()> {
     let bean = instance
         .downcast_ref::<GreetingServiceImplProxy>()
@@ -411,9 +478,76 @@ fn __spring_definition_7() -> ::spring::BeanDefinition {
     let builder = builder.server(__spring_server_7);
     builder.factory(__spring_factory_7).build()
 }
+fn __spring_definition_8() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("trimFilter")
+        .type_name("TrimFilter")
+        .effective_type_name("TrimFilter")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(8i32)
+        .type_id(std::any::TypeId::of::<crate::beans::TrimFilter>())
+        .source("src/beans.rs", 168u32);
+    builder.factory(__spring_factory_8).build()
+}
+fn __spring_definition_9() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("markFilter")
+        .type_name("MarkFilter")
+        .effective_type_name("MarkFilter")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(9i32)
+        .type_id(std::any::TypeId::of::<crate::beans::MarkFilter>())
+        .source("src/beans.rs", 181u32);
+    builder.factory(__spring_factory_9).build()
+}
+fn __spring_definition_10() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("counterFilter")
+        .type_name("CounterFilter")
+        .effective_type_name("CounterFilter")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(10i32)
+        .type_id(std::any::TypeId::of::<crate::beans::CounterFilter>())
+        .source("src/beans.rs", 194u32);
+    builder.factory(__spring_factory_10).build()
+}
+fn __spring_definition_11() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("greetingPipeline")
+        .type_name("GreetingPipeline")
+        .effective_type_name("GreetingPipeline")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(11i32)
+        .type_id(std::any::TypeId::of::<crate::beans::GreetingPipeline>())
+        .source("src/beans.rs", 208u32);
+    let builder = builder.dependencies(["trimFilter", "counterFilter", "markFilter"]);
+    builder.factory(__spring_factory_11).build()
+}
+fn __spring_definition_12() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("retryPolicy")
+        .type_name("RetryPolicy")
+        .effective_type_name("RetryPolicy")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(12i32)
+        .type_id(std::any::TypeId::of::<crate::beans::RetryPolicy>())
+        .source("src/beans.rs", 226u32);
+    let builder = builder.config_keys(["retry.attempts", "retry.delay-ms"]);
+    builder.factory(__spring_factory_12).build()
+}
 #[doc = r" Generated bean definitions. Register with `SpringApplication`."]
 pub fn definitions() -> Vec<::spring::BeanDefinition> {
-    let mut definitions = Vec::with_capacity(8usize);
+    let mut definitions = Vec::with_capacity(13usize);
     definitions.extend(::greeting_lib::generated::definitions());
     definitions.push(__spring_definition_0());
     definitions.push(__spring_definition_1());
@@ -423,6 +557,11 @@ pub fn definitions() -> Vec<::spring::BeanDefinition> {
     definitions.push(__spring_definition_5());
     definitions.push(__spring_definition_6());
     definitions.push(__spring_definition_7());
+    definitions.push(__spring_definition_8());
+    definitions.push(__spring_definition_9());
+    definitions.push(__spring_definition_10());
+    definitions.push(__spring_definition_11());
+    definitions.push(__spring_definition_12());
     definitions
 }
 pub fn get_greeting_service(
@@ -464,4 +603,29 @@ pub fn get_heartbeat(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::Heartbeat>> {
     ctx.require::<crate::beans::Heartbeat>("heartbeat")
+}
+pub fn get_trim_filter(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::TrimFilter>> {
+    ctx.require::<crate::beans::TrimFilter>("trimFilter")
+}
+pub fn get_mark_filter(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::MarkFilter>> {
+    ctx.require::<crate::beans::MarkFilter>("markFilter")
+}
+pub fn get_counter_filter(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::CounterFilter>> {
+    ctx.require::<crate::beans::CounterFilter>("counterFilter")
+}
+pub fn get_greeting_pipeline(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::GreetingPipeline>> {
+    ctx.require::<crate::beans::GreetingPipeline>("greetingPipeline")
+}
+pub fn get_retry_policy(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::RetryPolicy>> {
+    ctx.require::<crate::beans::RetryPolicy>("retryPolicy")
 }

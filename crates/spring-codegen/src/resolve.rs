@@ -640,6 +640,15 @@ struct Resolution {
     config_keys: Vec<String>,
 }
 
+/// Everything about one injection point that diagnostics need to describe.
+struct InjectSite<'a> {
+    owner: &'a Bean,
+    owner_index: usize,
+    qualifier: Option<&'a str>,
+    order: Option<&'a str>,
+    source: &'a SourceRef,
+}
+
 struct DependencyResolver<'a> {
     targets: &'a [Target],
     by_name: &'a HashMap<String, usize>,
@@ -711,14 +720,52 @@ impl<'a> DependencyResolver<'a> {
                 );
             }
 
+            let mut bound: HashSet<String> = HashSet::new();
+            for binding in &constructor.config {
+                if !constructor
+                    .params
+                    .iter()
+                    .any(|param| param.ident.as_deref() == Some(binding.param.as_str()))
+                {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0405",
+                            format!(
+                                "`#[autowired]` binds a configuration value to `{}`, but `{}::{}` has no parameter with that name",
+                                binding.param, bean.struct_name, constructor.method
+                            ),
+                        )
+                        .at(&binding.source),
+                    );
+                    continue;
+                }
+                bound.insert(binding.param.clone());
+            }
+
             let mut args = Vec::new();
             for (param_index, param) in constructor.params.iter().enumerate() {
+                let binding = param.ident.as_deref().and_then(|ident| {
+                    constructor
+                        .config
+                        .iter()
+                        .find(|binding| binding.param == ident)
+                });
+                if let Some(binding) = binding {
+                    let spec = ValueSpec {
+                        key: binding.key.clone(),
+                        default: binding.default.clone(),
+                    };
+                    let expression = self.resolve_value(&spec, &param.ty);
+                    push_unique(&mut config_keys, binding.key.clone());
+                    args.push(expression);
+                    continue;
+                }
                 let Some(dependency_type) = DependencyType::parse(&param.ty) else {
                     diagnostics.push(
                         Diagnostic::error(
                             "E0211",
                             format!(
-                                "parameter {} of `{}::{}` must be `Arc<T>` or `Option<Arc<T>>`",
+                                "parameter {} of `{}::{}` must be `Arc<T>`, `Option<Arc<T>>`, `Vec<Arc<T>>`, `HashMap<String, Arc<T>>`, or bound with `#[autowired(value(param = \"config.key\"))]`",
                                 param_index + 1,
                                 bean.struct_name,
                                 constructor.method
@@ -730,14 +777,17 @@ impl<'a> DependencyResolver<'a> {
                     continue;
                 };
                 let resolved = self.resolve_dependency(
-                    bean,
-                    bean_index,
+                    &InjectSite {
+                        owner: bean,
+                        owner_index: bean_index,
+                        qualifier: None,
+                        order: None,
+                        source: &param.source,
+                    },
                     &dependency_type,
-                    None,
-                    &param.source,
                     diagnostics,
                 );
-                if let Some(target) = resolved.target {
+                for target in resolved.targets {
                     push_unique(&mut dependencies, target);
                 }
                 args.push(resolved.expression);
@@ -759,14 +809,17 @@ impl<'a> DependencyResolver<'a> {
                             match DependencyType::parse(&field.ty) {
                                 Some(dependency_type) => {
                                     let resolved = self.resolve_dependency(
-                                        bean,
-                                        bean_index,
+                                        &InjectSite {
+                                            owner: bean,
+                                            owner_index: bean_index,
+                                            qualifier: inject.bean.as_deref(),
+                                            order: inject.beans.as_deref(),
+                                            source: &field.source,
+                                        },
                                         &dependency_type,
-                                        inject.bean.as_deref(),
-                                        &field.source,
                                         diagnostics,
                                     );
-                                    if let Some(target) = resolved.target {
+                                    for target in resolved.targets {
                                         push_unique(&mut dependencies, target);
                                     }
                                     resolved.expression
@@ -828,14 +881,27 @@ impl<'a> DependencyResolver<'a> {
 
     fn resolve_dependency(
         &self,
-        owner: &Bean,
-        owner_index: usize,
+        site: &InjectSite<'_>,
         dependency: &DependencyType,
-        qualifier: Option<&str>,
-        source: &SourceRef,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> ResolvedDependency {
-        let target_index = if let Some(qualifier) = qualifier {
+        match dependency {
+            DependencyType::Single(element) => self.resolve_single(site, element, diagnostics),
+            DependencyType::Collection { element, kind } => {
+                self.resolve_collection(site, element, *kind, diagnostics)
+            }
+        }
+    }
+
+    fn resolve_single(
+        &self,
+        site: &InjectSite<'_>,
+        dependency: &ElementType,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> ResolvedDependency {
+        let owner = site.owner;
+        let source = site.source;
+        let target_index = if let Some(qualifier) = site.qualifier {
             match self.by_name.get(qualifier).copied() {
                 Some(index) => index,
                 None => {
@@ -870,7 +936,7 @@ impl<'a> DependencyResolver<'a> {
                 if dependency.optional {
                     return ResolvedDependency {
                         expression: quote!(None),
-                        target: None,
+                        targets: Vec::new(),
                     };
                 }
                 diagnostics.push(
@@ -900,7 +966,7 @@ impl<'a> DependencyResolver<'a> {
                 if dependency.optional {
                     return ResolvedDependency {
                         expression: quote!(None),
-                        target: None,
+                        targets: Vec::new(),
                     };
                 }
                 diagnostics.push(
@@ -936,7 +1002,7 @@ impl<'a> DependencyResolver<'a> {
         };
 
         let target = &self.targets[target_index];
-        if target.local_index == Some(owner_index) {
+        if target.local_index == Some(site.owner_index) {
             diagnostics.push(
                 Diagnostic::error(
                     "E0224",
@@ -947,7 +1013,7 @@ impl<'a> DependencyResolver<'a> {
             return ResolvedDependency::error();
         }
 
-        if qualifier.is_some() {
+        if site.qualifier.is_some() {
             if let Some(concrete) = &dependency.concrete {
                 if &target.struct_name != concrete {
                     diagnostics.push(
@@ -1034,8 +1100,279 @@ impl<'a> DependencyResolver<'a> {
 
         ResolvedDependency {
             expression,
-            target: Some(target_name),
+            targets: vec![target_name],
         }
+    }
+
+    fn resolve_collection(
+        &self,
+        site: &InjectSite<'_>,
+        element: &ElementType,
+        kind: CollectionKind,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> ResolvedDependency {
+        let owner = site.owner;
+        let source = site.source;
+        if let Some(qualifier) = site.qualifier {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0252",
+                    format!(
+                        "bean `{}` uses `#[inject(bean = \"{qualifier}\")]` on a collection; use `#[inject(beans = \"...\")]` to order or filter the elements",
+                        owner.name
+                    ),
+                )
+                .at(source),
+            );
+            return ResolvedDependency::error();
+        }
+
+        let candidates = match (&element.trait_name, &element.concrete) {
+            (Some(trait_name), _) => self
+                .trait_impls
+                .get(trait_name)
+                .cloned()
+                .unwrap_or_default(),
+            (None, Some(concrete)) => self.by_struct.get(concrete).cloned().unwrap_or_default(),
+            _ => Vec::new(),
+        };
+
+        let selected = self.order_collection(site, &candidates, diagnostics);
+        let mut targets = Vec::new();
+        let mut expressions = Vec::new();
+        for index in selected {
+            let target = &self.targets[index];
+            if target.local_index == Some(site.owner_index) {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0224",
+                        format!("bean `{}` cannot inject itself", owner.name),
+                    )
+                    .at(source),
+                );
+                continue;
+            }
+            if !self.collection_element_is_usable(site, target, element, diagnostics) {
+                continue;
+            }
+            let name = target.name.clone();
+            let target_type = target.effective_path.clone();
+            let arc_type = &element.arc_type;
+            expressions.push(quote! {
+                {
+                    let __spring_dependency: std::sync::Arc<#target_type> = ctx.require(#name)?;
+                    let __spring_dependency: #arc_type = __spring_dependency;
+                    __spring_dependency
+                }
+            });
+            targets.push(name);
+        }
+
+        let expression = match kind {
+            CollectionKind::Vec => quote! { vec![#(#expressions),*] },
+            CollectionKind::Map => {
+                if targets.is_empty() {
+                    quote! { std::collections::HashMap::new() }
+                } else {
+                    let entries: Vec<TokenStream> = targets
+                        .iter()
+                        .zip(expressions.iter())
+                        .map(|(name, expression)| quote! { (#name.to_string(), #expression) })
+                        .collect();
+                    quote! { std::collections::HashMap::from([#(#entries),*]) }
+                }
+            }
+        };
+
+        ResolvedDependency {
+            expression,
+            targets,
+        }
+    }
+
+    /// Applies the `auth,*,c?` tag syntax. Without a tag every candidate is
+    /// collected in bean-name order.
+    ///
+    /// `*` expands to every candidate *not explicitly listed anywhere in the
+    /// tag*, so names after the wildcard still take precedence over it.
+    fn order_collection(
+        &self,
+        site: &InjectSite<'_>,
+        candidates: &[usize],
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Vec<usize> {
+        let owner = site.owner;
+        let source = site.source;
+        let mut sorted = candidates.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        sorted.sort_by(|left, right| self.targets[*left].name.cmp(&self.targets[*right].name));
+
+        let Some(order) = site.order else {
+            return sorted;
+        };
+
+        let tokens: Vec<&str> = order
+            .split(',')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .collect();
+
+        let mut explicit: HashSet<String> = HashSet::new();
+        let mut wildcard_seen = false;
+        for token in &tokens {
+            if *token == "*" {
+                if wildcard_seen {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0251",
+                            format!(
+                                "bean `{}` uses `*` more than once in `#[inject(beans = \"{order}\")]`",
+                                owner.name
+                            ),
+                        )
+                        .at(source),
+                    );
+                }
+                wildcard_seen = true;
+                continue;
+            }
+            let name = token.trim_end_matches('?').trim();
+            if name.is_empty() {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0251",
+                        format!(
+                            "bean `{}` has an empty entry in `#[inject(beans = \"{order}\")]`",
+                            owner.name
+                        ),
+                    )
+                    .at(source),
+                );
+                continue;
+            }
+            if !explicit.insert(name.to_string()) {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0251",
+                        format!(
+                            "bean `{}` lists `{name}` twice in `#[inject(beans = \"{order}\")]`",
+                            owner.name
+                        ),
+                    )
+                    .at(source),
+                );
+            }
+        }
+
+        let mut result = Vec::new();
+        for token in tokens {
+            if token == "*" {
+                for index in &sorted {
+                    if !explicit.contains(&self.targets[*index].name) {
+                        result.push(*index);
+                    }
+                }
+                continue;
+            }
+            let optional = token.ends_with('?');
+            let name = token.trim_end_matches('?').trim();
+            if name.is_empty() {
+                continue;
+            }
+            match self.by_name.get(name).copied() {
+                Some(index) if sorted.contains(&index) => {
+                    if !result.contains(&index) {
+                        result.push(index);
+                    }
+                }
+                Some(index) => {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0250",
+                            format!(
+                                "bean `{}` lists `{name}` in `#[inject(beans = \"{order}\")]`, but `{}` does not match the collection element type",
+                                owner.name, self.targets[index].struct_name
+                            ),
+                        )
+                        .at(source),
+                    );
+                }
+                None if optional => {}
+                None => {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0250",
+                            format!(
+                                "bean `{}` lists unknown bean `{name}` in `#[inject(beans = \"{order}\")]`; add `?` to allow it to be missing",
+                                owner.name
+                            ),
+                        )
+                        .at(source),
+                    );
+                }
+            }
+        }
+
+        result
+    }
+
+    fn collection_element_is_usable(
+        &self,
+        site: &InjectSite<'_>,
+        target: &Target,
+        element: &ElementType,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> bool {
+        let owner = site.owner;
+        let source = site.source;
+        if let Some(trait_name) = &element.trait_name {
+            let Some(trait_use) = target
+                .traits
+                .iter()
+                .find(|trait_use| &trait_use.name == trait_name)
+            else {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0225",
+                        format!(
+                            "bean `{}` collects `{}` as trait `{trait_name}`, but it does not implement that trait",
+                            owner.name, target.name
+                        ),
+                    )
+                    .at(source),
+                );
+                return false;
+            };
+            if target.proxied && !trait_use.proxy_supported {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0226",
+                        format!(
+                            "bean `{}` is proxied for AOP but its trait `{trait_name}` cannot be proxied",
+                            target.name
+                        ),
+                    )
+                    .at(source),
+                );
+                return false;
+            }
+            return true;
+        }
+        if target.proxied {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0227",
+                    format!(
+                        "bean `{}` is proxied for AOP and can only be collected as `Arc<dyn Trait>`, not as concrete type `{}`",
+                        target.name, target.struct_name
+                    ),
+                )
+                .at(source),
+            );
+            return false;
+        }
+        true
     }
 
     fn select_candidate(
@@ -1108,23 +1445,40 @@ impl<'a> DependencyResolver<'a> {
 
 struct ResolvedDependency {
     expression: TokenStream,
-    target: Option<String>,
+    targets: Vec<String>,
 }
 
 impl ResolvedDependency {
     fn error() -> Self {
         Self {
             expression: quote!(unreachable!("dependency resolution failed")),
-            target: None,
+            targets: Vec::new(),
         }
     }
 }
 
-struct DependencyType {
+/// One injectable element: `Arc<T>` or `Arc<dyn Trait>`.
+#[derive(Clone, Debug)]
+struct ElementType {
     arc_type: Type,
     trait_name: Option<String>,
     concrete: Option<String>,
     optional: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectionKind {
+    Vec,
+    Map,
+}
+
+#[derive(Clone, Debug)]
+enum DependencyType {
+    Single(ElementType),
+    Collection {
+        element: ElementType,
+        kind: CollectionKind,
+    },
 }
 
 impl DependencyType {
@@ -1133,13 +1487,39 @@ impl DependencyType {
             let arc_type = inner.clone();
             let base = arc_inner(&arc_type)?;
             let (trait_name, concrete) = classify_inner(base)?;
-            return Some(Self {
+            return Some(Self::Single(ElementType {
                 arc_type,
                 trait_name,
                 concrete,
                 optional: true,
+            }));
+        }
+        if let Some(element) = vec_inner(ty).and_then(|inner| ElementType::parse_arc(&inner)) {
+            return Some(Self::Collection {
+                element,
+                kind: CollectionKind::Vec,
             });
         }
+        if let Some(element) = map_value_inner(ty).and_then(|inner| ElementType::parse_arc(&inner))
+        {
+            return Some(Self::Collection {
+                element,
+                kind: CollectionKind::Map,
+            });
+        }
+        let base = arc_inner(ty)?;
+        let (trait_name, concrete) = classify_inner(base)?;
+        Some(Self::Single(ElementType {
+            arc_type: ty.clone(),
+            trait_name,
+            concrete,
+            optional: false,
+        }))
+    }
+}
+
+impl ElementType {
+    fn parse_arc(ty: &Type) -> Option<Self> {
         let base = arc_inner(ty)?;
         let (trait_name, concrete) = classify_inner(base)?;
         Some(Self {
@@ -1148,6 +1528,49 @@ impl DependencyType {
             concrete,
             optional: false,
         })
+    }
+}
+
+fn generic_args(ty: &Type, name: &str) -> Option<Vec<Type>> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    if path.qself.is_some() {
+        return None;
+    }
+    let segment = path.path.segments.last()?;
+    if segment.ident != name {
+        return None;
+    }
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
+    Some(
+        arguments
+            .args
+            .iter()
+            .filter_map(|argument| match argument {
+                GenericArgument::Type(ty) => Some(ty.clone()),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+fn vec_inner(ty: &Type) -> Option<Type> {
+    let args = generic_args(ty, "Vec")?;
+    match args.as_slice() {
+        [inner] => Some(inner.clone()),
+        _ => None,
+    }
+}
+
+/// Returns the value type of `HashMap<String, V>`.
+fn map_value_inner(ty: &Type) -> Option<Type> {
+    let args = generic_args(ty, "HashMap")?;
+    match args.as_slice() {
+        [key, value] if type_last_ident(key).as_deref() == Some("String") => Some(value.clone()),
+        _ => None,
     }
 }
 

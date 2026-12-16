@@ -108,6 +108,26 @@ impl Config {
         set_path(&mut self.root, key, value);
     }
 
+    /// Sets `key` only when it is not defined yet, so programmatic defaults
+    /// stay below every file and environment layer.
+    pub fn set_if_missing(&mut self, key: &str, value: Value) {
+        if self.lookup(key).is_none() {
+            set_path(&mut self.root, key, value);
+        }
+    }
+
+    /// Like [`Config::set_if_missing`], but parses the value the same way
+    /// `SPRING_*` environment variables are parsed.
+    pub fn set_default_str(&mut self, key: &str, value: &str) {
+        self.set_if_missing(key, parse_env_value(value));
+    }
+
+    /// Records a source label without changing values, so the dashboard can
+    /// explain where the configuration came from.
+    pub fn push_source(&mut self, source: impl Into<String>) {
+        self.sources.push(source.into());
+    }
+
     /// Applies environment variables such as `SPRING_GREETING__PREFIX=Hi`
     /// (`__` becomes `.`, the rest is lowercased) with the given prefix.
     pub fn with_env(mut self, prefix: &str) -> Self {

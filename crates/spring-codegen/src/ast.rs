@@ -121,6 +121,8 @@ impl AdviceKind {
 #[derive(Clone, Debug)]
 pub struct InjectSpec {
     pub bean: Option<String>,
+    /// Ordering/filtering expression for collection injection, e.g. `auth,*,c?`.
+    pub beans: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -140,7 +142,17 @@ pub struct Field {
 
 #[derive(Clone, Debug)]
 pub struct Param {
+    pub ident: Option<String>,
     pub ty: Type,
+    pub source: SourceRef,
+}
+
+/// A configuration value bound to a named `#[autowired]` parameter.
+#[derive(Clone, Debug)]
+pub struct ConfigBinding {
+    pub param: String,
+    pub key: String,
+    pub default: Option<syn::Expr>,
     pub source: SourceRef,
 }
 
@@ -148,6 +160,7 @@ pub struct Param {
 pub struct Constructor {
     pub method: Ident,
     pub params: Vec<Param>,
+    pub config: Vec<ConfigBinding>,
 }
 
 #[derive(Clone, Debug)]
@@ -1051,15 +1064,27 @@ impl Scanner {
                 for input in &method.sig.inputs {
                     match input {
                         syn::FnArg::Typed(pat_type) => params.push(Param {
+                            ident: param_ident(&pat_type.pat),
                             ty: (*pat_type.ty).clone(),
                             source: SourceRef::new(&method.source.file, pat_type.ty.span()),
                         }),
                         syn::FnArg::Receiver(_) => {}
                     }
                 }
+                let config = match find_attr(&method.attrs, "autowired") {
+                    Some(attr) => match parse_autowired_attr(attr) {
+                        Ok(bindings) => bindings,
+                        Err(error) => {
+                            self.push_syn_error("E0405", error);
+                            Vec::new()
+                        }
+                    },
+                    None => Vec::new(),
+                };
                 self.beans[bean_index].constructor = Some(Constructor {
                     method: method.sig.ident.clone(),
                     params,
+                    config,
                 });
             }
 
@@ -1549,6 +1574,7 @@ fn parse_config_properties(attr: &Attribute) -> syn::Result<String> {
 
 fn parse_inject_attr(attr: &Attribute) -> syn::Result<InjectSpec> {
     let mut bean = None;
+    let mut beans = None;
     match &attr.meta {
         Meta::Path(_) => {}
         Meta::List(_) => {
@@ -1557,19 +1583,90 @@ fn parse_inject_attr(attr: &Attribute) -> syn::Result<InjectSpec> {
                     let value: LitStr = meta.value()?.parse()?;
                     bean = Some(value.value());
                     Ok(())
+                } else if meta.path.is_ident("beans") {
+                    let value: LitStr = meta.value()?.parse()?;
+                    beans = Some(value.value());
+                    Ok(())
                 } else {
-                    Err(meta.error("expected `#[inject]` or `#[inject(bean = \"...\")]`"))
+                    Err(meta.error(
+                        "expected `#[inject]`, `#[inject(bean = \"...\")]` or `#[inject(beans = \"...\")]`",
+                    ))
                 }
             })?;
         }
         Meta::NameValue(_) => {
             return Err(syn::Error::new_spanned(
                 attr,
-                "expected #[inject] or #[inject(bean = \"...\")]",
+                "expected #[inject], #[inject(bean = \"...\")] or #[inject(beans = \"...\")]",
             ));
         }
     }
-    Ok(InjectSpec { bean })
+    Ok(InjectSpec { bean, beans })
+}
+
+fn param_ident(pat: &syn::Pat) -> Option<String> {
+    match pat {
+        syn::Pat::Ident(pat_ident) => Some(pat_ident.ident.to_string()),
+        _ => None,
+    }
+}
+
+/// Parses `#[autowired(value(param = "config.key", default = expr), ...)]`.
+fn parse_autowired_attr(attr: &Attribute) -> syn::Result<Vec<ConfigBinding>> {
+    let mut bindings = Vec::new();
+    let source = SourceRef::new("<attribute>", attr.span());
+    match &attr.meta {
+        Meta::Path(_) => {}
+        Meta::List(_) => {
+            attr.parse_nested_meta(|meta| {
+                if !meta.path.is_ident("value") {
+                    return Err(meta.error(
+                        "expected `#[autowired]` or `#[autowired(value(param = \"config.key\", default = ...))]`",
+                    ));
+                }
+                let mut param: Option<String> = None;
+                let mut key: Option<String> = None;
+                let mut default: Option<syn::Expr> = None;
+                let entry_source = SourceRef::new("<attribute>", meta.path.span());
+                meta.parse_nested_meta(|inner| {
+                    if inner.path.is_ident("default") {
+                        default = Some(inner.value()?.parse()?);
+                        return Ok(());
+                    }
+                    let Some(ident) = inner.path.get_ident() else {
+                        return Err(inner.error("expected `parameter = \"config.key\"`"));
+                    };
+                    let value: LitStr = inner.value()?.parse()?;
+                    param = Some(ident.to_string());
+                    key = Some(value.value());
+                    Ok(())
+                })?;
+                match (param, key) {
+                    (Some(param), Some(key)) => {
+                        bindings.push(ConfigBinding {
+                            param,
+                            key,
+                            default,
+                            source: entry_source,
+                        });
+                        Ok(())
+                    }
+                    _ => Err(syn::Error::new_spanned(
+                        attr,
+                        "`value(...)` needs a parameter binding such as `value(host = \"redis.host\")`",
+                    )),
+                }
+            })?;
+        }
+        Meta::NameValue(_) => {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "expected `#[autowired]` or `#[autowired(value(...))]`",
+            ));
+        }
+    }
+    let _ = source;
+    Ok(bindings)
 }
 
 fn parse_value_attr(attr: &Attribute) -> syn::Result<ValueSpec> {

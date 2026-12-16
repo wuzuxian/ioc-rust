@@ -158,3 +158,84 @@ impl Server for Heartbeat {
         Ok(())
     }
 }
+
+pub trait GreetingFilter: Send + Sync {
+    fn label(&self) -> String;
+    fn apply(&self, message: String) -> String;
+}
+
+#[service(name = "trimFilter")]
+pub struct TrimFilter;
+
+impl GreetingFilter for TrimFilter {
+    fn label(&self) -> String {
+        "trim".to_string()
+    }
+
+    fn apply(&self, message: String) -> String {
+        message.trim().to_string()
+    }
+}
+
+#[service(name = "markFilter")]
+pub struct MarkFilter;
+
+impl GreetingFilter for MarkFilter {
+    fn label(&self) -> String {
+        "mark".to_string()
+    }
+
+    fn apply(&self, message: String) -> String {
+        format!(">{message}<")
+    }
+}
+
+#[service(name = "counterFilter")]
+pub struct CounterFilter;
+
+impl GreetingFilter for CounterFilter {
+    fn label(&self) -> String {
+        "counter".to_string()
+    }
+
+    fn apply(&self, message: String) -> String {
+        message
+    }
+}
+
+/// Collects every `GreetingFilter`; `*` picks up the rest in bean-name order.
+#[service]
+pub struct GreetingPipeline {
+    #[inject(beans = "trimFilter,*,markFilter")]
+    pub(crate) filters: Vec<Arc<dyn GreetingFilter>>,
+}
+
+impl GreetingPipeline {
+    pub fn run(&self, message: &str) -> String {
+        self.filters
+            .iter()
+            .fold(message.to_string(), |current, filter| filter.apply(current))
+    }
+
+    pub fn order(&self) -> Vec<String> {
+        self.filters.iter().map(|filter| filter.label()).collect()
+    }
+}
+
+#[service]
+pub struct RetryPolicy {
+    pub(crate) attempts: u32,
+    pub(crate) delay_ms: u64,
+}
+
+impl RetryPolicy {
+    /// Configuration values are bound to named constructor parameters because
+    /// Rust does not allow attribute macros on function arguments.
+    #[autowired(
+        value(attempts = "retry.attempts", default = 3),
+        value(delay_ms = "retry.delay-ms", default = 250)
+    )]
+    pub(crate) fn new(attempts: u32, delay_ms: u64) -> Self {
+        Self { attempts, delay_ms }
+    }
+}

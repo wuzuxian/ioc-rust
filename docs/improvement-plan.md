@@ -12,10 +12,18 @@
 | 里程碑 | 状态 | 说明 |
 |---|---|---|
 | **M1**（P0-1 ~ P0-5） | ✅ 已完成 | 销毁生命周期与逆序销毁、可注入 `AppContext`、`Server` + Ready 屏障、`Runner`、启停主流程重排 |
-| M2（P1-1、P1-3、P1-5） | 待开始 | 集合注入、构造器参数配置、程序化配置与测试覆盖 |
+| **M2**（P1-1、P1-3、P1-5） | ✅ 已完成 | 集合注入、构造器参数配置注入、程序化配置与测试覆盖 |
 | M3（P1-4） | 待开始 | `#[bean]` 工厂方法 |
 | M4（P2-1） | 待开始 | 条件装配 |
 | M5（P2-3、P2-4、P3-1） | 待开始 | 配置体系、Banner/日志、装配决策报告 |
+
+M2 的落地结果（供后续对照）：
+
+- 集合注入：`Vec<Arc<T>>` / `HashMap<String, Arc<T>>`，`#[inject(beans = "...")]` 支持显式顺序、`*` 通配（展开为未显式列出的候选，按名排序）与 `name?`；无 tag 时按 Bean 名升序。
+- 构造器配置绑定：`#[autowired(value(param = "key", default = ...))]`，默认值支持字符串/数字/布尔字面量。
+- 配置与测试：`SpringApplication::property()`（最低优先级）、`definitions_override()`（按名替换）、`spring_core::testing::TestContext`。
+- 新诊断码：`E0250`（集合条目未知/类型不符）、`E0251`（`*` 重复、条目重复或为空）、`E0252`（集合上用 `bean =`）、`E0405`（`#[autowired]` 绑定到不存在的参数）。
+- 测试：`crates/spring-core/tests/testing.rs`（6 项）+ `crates/spring-codegen/tests/generate.rs` 新增 6 项。
 
 M1 的落地结果（供后续对照）：
 
@@ -77,7 +85,7 @@ Go-Spring 是**启动期反射容器**：Bean 在 `init()` 里注册进全局表
 | A5 | Server + Ready 屏障 | `Run(ctx, sig)` + `Stop()`，并行启动，全 Ready 才放行 | ~~无~~ → **已实现**：`impl spring::Server` + `ReadySignal` 屏障；Dashboard 改为 Server，绑定与就绪都在 `refresh()` 之后 | P0 ✅ |
 | A6 | 优雅关闭链 | cancel ctx → 停 Server → 等退出 → 销毁 Bean → flush | **已实现**：cancel → 停 Server → 等线程 → 逆序销毁 → `closed` | P0 ✅ |
 | A7 | 阻塞启动语义 | `Run()` 阻塞到信号；`RunAsync()` 返回 stop | ~~仅在 dashboard 开启时阻塞~~ → **已实现**：`run()` 无条件阻塞到信号，`run_async()` 交还控制权 | P0 ✅ |
-| A8 | 低优先级程序化配置 | `app.Property("k","v")` | 无 API（`Config::set` 存在但未接入 builder） | P1 |
+| A8 | 低优先级程序化配置 | `app.Property("k","v")` | **已实现**：`SpringApplication::property()`（`set_if_missing`，低于文件与环境变量）+ `TestContext` | P1 ✅ |
 | A9 | Banner / 日志先于容器 | Banner、日志在容器前初始化 | 无 Banner；无日志系统，只有 EventBus | P2 |
 
 ### B. 注入表达力（doc 02 的核心）
@@ -85,10 +93,10 @@ Go-Spring 是**启动期反射容器**：Bean 在 `init()` 里注册进全局表
 | # | 能力 | Go-Spring | 当前实现 | 优先级 |
 |---|---|---|---|---|
 | B1 | 单值 / 按名 / 可空 | 类型、名称、`?` | ✅ 已对齐 | — |
-| B2 | 集合注入 `[]T` | 名称字典序、`*` 通配、显式顺序、条目级 `name?` | ❌ 只允许 `Arc<T>` / `Option<Arc<T>>`（`resolve.rs:681`、`resolve.rs:739`） | P1 |
-| B3 | Map 注入 `map[string]T` | 支持 | ❌ | P1 |
+| B2 | 集合注入 `[]T` | 名称字典序、`*` 通配、显式顺序、条目级 `name?` | **已实现**：`Vec<Arc<T>>` + `#[inject(beans = "auth,*,c?")]`，生成期展开为显式 `vec![...]`（`resolve.rs` 的 `resolve_collection`） | P1 ✅ |
+| B3 | Map 注入 `map[string]T` | 支持 | **已实现**：`HashMap<String, Arc<T>>`，生成 `HashMap::from([...])` | P1 ✅ |
 | B4 | 延迟注入打破循环 | `gs.Lazy[T]`，装配末尾统一填充 | ❌ 循环依赖是生成期硬错误 E0230（`resolve.rs:1256`），无法表达"有限支持" | P1 |
-| B5 | 构造器参数注入配置 | `TagArg("${redis.host:=localhost}")` | ❌ 构造器参数只能是 Bean 依赖 | P1 |
+| B5 | 构造器参数注入配置 | `TagArg("${redis.host:=localhost}")` | **已实现**：`#[autowired(value(host = "redis.host", default = "localhost"))]`。Rust 不允许属性宏出现在函数参数上，故绑定写在构造器注解上 | P1 ✅ |
 | B6 | 按配置动态选 Bean 名 | `${storage.provider}` | ❌ | P2 |
 | B7 | 实例 / 函数指针注册 | `Provide(new(X))`、`Provide(reflect.ValueOf(f))` | ❌ 只能由 codegen 声明结构体 | P2 |
 
@@ -99,7 +107,7 @@ Go-Spring 是**启动期反射容器**：Bean 在 `init()` 里注册进全局表
 | C1 | `@Bean` 工厂方法 | Configuration 类导出子 Bean，方法参数参与注入，支持 `error` 返回 | ❌ 显式报错拒绝（E0005/E0034），第三方类型只能包一层组件 | P1（业务价值最高） |
 | C2 | 条件装配 | `OnProperty` / `OnBean` / `OnMissingBean` / `OnSingleBean` / `OnFunc` / `And` / `Or` / `Not` / `OnOnce` / `OnProfiles` | ❌ 完全没有 | P2 |
 | C3 | Module / Group | 条件化批量注册、按配置字典生成 N 个实例 | ❌ | P2（先评估，见 P2-2） |
-| C4 | 测试期补充 / 覆盖 Bean | `app.Provide()` 容器级注册，与全局注册隔离 | 部分：可整体传 `definitions()`，但无法按名替换单个 Bean 做 Mock 覆盖 | P1 |
+| C4 | 测试期补充 / 覆盖 Bean | `app.Provide()` 容器级注册，与全局注册隔离 | **已实现**：`definitions_override()` 按名替换，`TestContext` 封装内存配置 + Mock，不启动 Runner/Server | P1 ✅ |
 | C5 | `DependsOn` 显式顺序 | 支持 | ❌ 只有隐式注入顺序 | P2 |
 | C6 | Root Bean / 按需创建 | 从 root 递归创建 | 差异：`refresh()` 全量 eager 创建所有非 lazy 单例（`container.rs:152`）。属可接受取舍，建议文档化而非改模型 | — |
 | C7 | 冲突检测 | 同名同类型不覆盖，启动失败 | ✅ 已有（`container.rs:41`） | — |
@@ -242,7 +250,7 @@ request_shutdown → cancel root ctx → 所有 Server::stop()
 
 ### P1：补齐 doc 02 的装配表达力
 
-#### P1-1 集合注入（M）
+#### P1-1 集合注入（M） ✅
 
 **设计**
 
@@ -283,20 +291,18 @@ impl<T> Lazy<T> { pub fn get(&self) -> Option<&Arc<T>>; }
 
 **验收**：A↔B 双向 `Lazy` 示例可正常启动；纯构造循环仍报 E0230。
 
-#### P1-3 构造器参数注入配置（S）
+#### P1-3 构造器参数注入配置（S） ✅
 
 **设计**
 
 ```rust
-#[autowired]
-pub(crate) fn new(
-    #[value("redis.host", default = "localhost")] host: String,
-    #[value("redis.port", default = 6379)] port: u16,
-    repo: Arc<Repo>,
-) -> Self { ... }
+#[autowired(value(host = "redis.host", default = "localhost"), value(port = "redis.port", default = 6379))]
+pub(crate) fn new(host: String, port: u16, repo: Arc<Repo>) -> Self { ... }
 ```
 
-生成期按注解把参数分类为"Bean 依赖"或"配置值"；无 `#[value]` 且非 `Arc<T>`/`Option<Arc<T>>` 的参数给出可操作报错（替换 `resolve.rs:681` 的泛化提示）。
+**与原计划的偏差**：计划里写的是在参数上标 `#[value(...)]`，但 Rust 不允许属性宏出现在函数参数上（实测报 `expected non-macro attribute`）。因此改为在 `#[autowired(...)]` 上按参数名绑定，语义不变。
+
+生成期按绑定把参数分类为"Bean 依赖"或"配置值"；既无绑定又不是 `Arc<T>` / `Option<Arc<T>>` / `Vec<Arc<T>>` / `HashMap<String, Arc<T>>` 的参数给出可操作报错（`E0211`）。
 
 **验收**：`RedisClient` 示例通过；错误提示能指出具体参数名与缺失注解。
 
@@ -327,7 +333,7 @@ impl DatabaseConfig {
 
 **验收**：示例中通过 `#[bean]` 导出 `reqwest::Client` 并注入；未知依赖、非法返回类型、非方法形式使用均有明确诊断。
 
-#### P1-5 程序化配置与测试覆盖（S）
+#### P1-5 程序化配置与测试覆盖（S） ✅
 
 **设计**
 

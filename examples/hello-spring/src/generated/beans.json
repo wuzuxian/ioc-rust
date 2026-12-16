@@ -157,6 +157,116 @@
       "struct_name": "Heartbeat",
       "traits": [],
       "type_path": "beans::Heartbeat"
+    },
+    {
+      "accessor": "generated::get_trim_filter",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::TrimFilter",
+      "lazy": false,
+      "name": "trimFilter",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:168:12",
+      "struct_name": "TrimFilter",
+      "traits": [
+        {
+          "name": "GreetingFilter",
+          "path": "beans::GreetingFilter",
+          "proxy_supported": true
+        }
+      ],
+      "type_path": "beans::TrimFilter"
+    },
+    {
+      "accessor": "generated::get_mark_filter",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::MarkFilter",
+      "lazy": false,
+      "name": "markFilter",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:181:12",
+      "struct_name": "MarkFilter",
+      "traits": [
+        {
+          "name": "GreetingFilter",
+          "path": "beans::GreetingFilter",
+          "proxy_supported": true
+        }
+      ],
+      "type_path": "beans::MarkFilter"
+    },
+    {
+      "accessor": "generated::get_counter_filter",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::CounterFilter",
+      "lazy": false,
+      "name": "counterFilter",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:194:12",
+      "struct_name": "CounterFilter",
+      "traits": [
+        {
+          "name": "GreetingFilter",
+          "path": "beans::GreetingFilter",
+          "proxy_supported": true
+        }
+      ],
+      "type_path": "beans::CounterFilter"
+    },
+    {
+      "accessor": "generated::get_greeting_pipeline",
+      "config_keys": [],
+      "dependencies": [
+        "trimFilter",
+        "counterFilter",
+        "markFilter"
+      ],
+      "effective_path": "beans::GreetingPipeline",
+      "lazy": false,
+      "name": "greetingPipeline",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:208:12",
+      "struct_name": "GreetingPipeline",
+      "traits": [],
+      "type_path": "beans::GreetingPipeline"
+    },
+    {
+      "accessor": "generated::get_retry_policy",
+      "config_keys": [
+        "retry.attempts",
+        "retry.delay-ms"
+      ],
+      "dependencies": [],
+      "effective_path": "beans::RetryPolicy",
+      "lazy": false,
+      "name": "retryPolicy",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:226:12",
+      "struct_name": "RetryPolicy",
+      "traits": [],
+      "type_path": "beans::RetryPolicy"
     }
   ],
   "definitions_path": "generated::definitions",
