@@ -93,6 +93,7 @@ Go-Spring 是**启动期反射容器**：Bean 在 `init()` 里注册进全局表
 | AOP（五种通知 + pointcut + 静态代理） | ✅ | `crates/spring-codegen/src/pointcut.rs`、`crates/spring-codegen/src/emit.rs:162` |
 | Dashboard（六视图 + HTTP API） | ✅ | `crates/spring-core/src/dashboard.rs` |
 | 跨 crate 库 Bean（`beans.json`） | ✅ | `crates/spring-codegen/src/imports.rs` |
+| Web MVC（路由注解 + `spring_web` 抽象 + axum starter） | ✅ | `crates/spring-web`、`crates/spring-web-axum`、`spring-codegen/src/ast.rs` 的 `attach_route_method`、`resolve.rs` 的 `synthesize_route_table`、`ast.rs` 的 `#[bean(server)]` |
 | 销毁生命周期 / Runner / Server | ❌ | — |
 | 条件装配 | ❌ | — |
 

@@ -106,6 +106,43 @@ pub fn render(resolved: &ResolvedModel) -> String {
     }
     let _ = writeln!(out);
 
+    let routes: Vec<(&crate::ast::Bean, &crate::ast::RouteSpec)> = model
+        .beans
+        .iter()
+        .flat_map(|bean| bean.routes.iter().map(move |route| (bean, route)))
+        .collect();
+    if !routes.is_empty() {
+        let _ = writeln!(out, "## Routes");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "Aggregated into the `webRoutes` bean (`spring_web::RouteTable`) for the HTTP server starter."
+        );
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Verb | Path | Handler bean | Handler method | Middleware |"
+        );
+        let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+        for (bean, route) in routes {
+            let middleware = if route.middleware.is_empty() {
+                "-".to_string()
+            } else {
+                route.middleware.join(", ")
+            };
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | `{}` | `{}` | {} |",
+                route.method,
+                cell(&route.path),
+                cell(&bean.name),
+                cell(&route.handler.to_string()),
+                cell(&middleware),
+            );
+        }
+        let _ = writeln!(out);
+    }
+
     if !resolved.advices.is_empty() {
         let _ = writeln!(out, "## Aspects");
         let _ = writeln!(out);

@@ -1,0 +1,13 @@
+[package]
+name = "web-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+spring = { path = "../../crates/spring" }
+spring-web = { path = "../../crates/spring-web" }
+spring-web-axum = { path = "../../crates/spring-web-axum" }
+serde.workspace = true
+serde_json.workspace = true

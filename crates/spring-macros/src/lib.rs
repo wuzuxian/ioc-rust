@@ -101,3 +101,8 @@ passthrough_annotations!(
     lazy,
     scope,
 );
+
+// Route annotations. Pure pass-through like every other method-level
+// annotation: `cargo spring generate` reads the attribute text from the
+// source files and emits the route table.
+passthrough_annotations!(get, post, put, delete, patch, head, options);

@@ -1,0 +1,9 @@
+[spring.application]
+name = "web-demo"
+
+[spring.http.server]
+addr = ":9090"
+enabled = true
+
+[web-demo]
+next-id = 100

@@ -53,7 +53,7 @@ serde = { version = "1", features = ["derive"] }
 | `#[component]` | 普通组件 Bean |
 | `#[service]` | 服务组件 Bean |
 | `#[repository]` | 仓储组件 Bean |
-| `#[controller]` | 控制器角色；目前不生成 MVC 路由 |
+| `#[controller]` | 控制器角色；路由注解（`#[get]` 等）的唯一合法宿主 |
 | `#[configuration]` | 配置类/普通组件，常与 `#[config_properties]` 连用 |
 | `#[aspect]` | 切面 Bean，扫描通知方法 |
 | `#[config_properties(prefix = "app")]` | 用 serde 绑定 `app` 子树；也可单独作为配置 Bean |
@@ -160,7 +160,7 @@ impl GreetingAnnouncer {
 | `#[autowired]` | 方法不能有 `self`、泛型或 async；方法需 `pub`/`pub(crate)`；参数目前只支持 Bean 依赖，不支持配置值 |
 | `#[post_construct]` | `&self` 或 `&mut self`，无其他参数；可返回 `()`，或返回带 `Display` 错误的 `Result` |
 | `#[pre_destroy]` | 目前不执行；扫描时给出警告。需要清理逻辑时请实现 `Drop` |
-| `#[bean]` | 工厂方法暂未实现；放在函数上会得到编译期错误 `E0005` |
+| `#[bean(name/scope/lazy/primary/server)]` | `#[configuration]` 类上的工厂方法，导出子 Bean（默认 Bean 名 = 方法名驼峰）；`server` 标志为返回类型挂 `spring::Server` hook，要求单例且类型真的实现 `Server`（返回类型建议写全路径） |
 
 同一 Bean 只能有一个 `#[autowired]` 和一个 `#[post_construct]`。
 
@@ -221,6 +221,77 @@ execution(* GreetingService.*(..)) Spring/AspectJ 风格
 ```
 
 多个 pointcut 可用 `||` 连接。AOP 代理 Bean 必须以 `Arc<dyn Trait>` 注入，不能按具体实现类型注入。应用侧切面不能织入库 Bean；库 Bean 的代理应由库自己生成。
+
+### 2.5 路由注解（Web MVC）
+
+路由注解只能写在 `#[controller]` Bean 的固有 impl 方法上，声明 HTTP 端点：
+
+```rust
+use spring::prelude::*;
+use spring_web::prelude::*;
+
+#[controller]
+pub struct UserController {
+    #[inject]
+    pub(crate) repo: Arc<dyn UserRepo>,
+}
+
+impl UserController {
+    #[get("/users/{id}")]
+    pub fn get_user(&self, request: Request) -> SpringResult<Response> {
+        let id: i64 = request.path_param("id")?.parse().map_err(|_| SpringError::Other {
+            message: "invalid id".into(),
+        })?;
+        Response::json(200, &self.repo.find(id)?)
+    }
+
+    #[post("/users", middleware = "loggingFilter")]
+    pub fn create_user(&self, request: Request) -> SpringResult<Response> {
+        let user: User = request.json()?;
+        Response::json(201, &user)
+    }
+}
+```
+
+| 注解 | 说明 |
+| --- | --- |
+| `#[get]` / `#[post]` / `#[put]` / `#[delete]` / `#[patch]` / `#[head]` / `#[options]` | 第一个参数是路径模板；可选 `middleware = "beanA,beanB"` 按名引用实现了 `spring_web::Middleware` 的 Bean，第一个名字在最外层 |
+
+约束与语义：
+
+- handler 签名固定为 `fn(&self, Request) -> SpringResult<Response>`，需 `pub`/`pub(crate)`、同步、无泛型；路径模板必须以 `/` 开头，参数写作 `{name}`（ASCII 标识符）。
+- 同一方法只能挂一个路由注解；跨 controller 的 `verb + path` 重复在生成期报 `E0432`。
+- `cargo spring generate` 会把全部路由聚合为一个合成 Bean `webRoutes`（类型 `spring_web::RouteTable`），依赖对应的 controller Bean 与中间件 Bean；装配报告（`--report`）的 `## Routes` 一节列出完整路由表。
+- controller 方法参与 AOP：handler 取的是代理后实例，pointcut 命中路由方法时通知照常执行（这也是 handler 返回 `SpringResult` 的原因）。
+- 路由只在应用本 crate 扫描；库 crate 导出的 controller 路由暂不合并。
+- 服务端接线：`spring-web` 抽象层不绑任何 HTTP 引擎；`spring-web-axum` 提供实现 `spring::Server` 的 `AxumWebServer`，在 `#[configuration]` 类里用 `#[bean(server)]` 工厂接上路由表并读 `spring.http.server.addr` 配置：
+
+```rust
+#[configuration]
+pub(crate) struct WebConfig {
+    #[value("spring.http.server.addr", default = ":9090")]
+    pub(crate) addr: String,
+}
+
+impl WebConfig {
+    // 未配置或显式为 true 时启用；false 裁掉 httpServer Bean，端口不开。
+    #[bean(server)]
+    #[conditional(any(
+        not(property = "spring.http.server.enabled"),
+        property = "spring.http.server.enabled",
+        value = "true"
+    ))]
+    pub(crate) fn http_server(
+        &self,
+        routes: Arc<RouteTable>,
+    ) -> SpringResult<Arc<spring_web_axum::AxumWebServer>> {
+        let server = spring_web_axum::AxumWebServer::new(routes, &self.addr)?;
+        Ok(Arc::new(server))
+    }
+}
+```
+
+生命周期：Bean 创建时绑定端口（占用即快速失败）→ 全部 Server 就绪（Ready 屏障）后放流量 → 关闭时优先排空在途请求（对齐 `AppContext` 取消与 `Server::stop`）。handler 调用运行在阻塞线程池上，不会拖垮引擎事件循环；handler 返回 `Err` 时适配层统一转成 500 JSON（`{"error": ...}`），需要精确状态码时直接返回 `Response::error(4xx, ...)`。完整可运行示例见 `examples/web-demo`。
 
 ---
 
@@ -1171,6 +1242,12 @@ src/beans.rs:12:16: error[E0221]: bean `greetingService` requires a bean impleme
 | `E0302` | 无法读取库元数据 |
 | `E0310` | 库元数据中的 Bean 非法 |
 | `E0311` | 本地与导入库 Bean 名冲突 |
+| `E0430` | 路由注解出现在非 `#[controller]` Bean 的方法上 |
+| `E0431` | 路径模板非法（不以 `/` 开头、参数名非法、占位符未闭合/嵌套） |
+| `E0432` | 跨 controller 的 `verb + path` 重复 |
+| `E0433` | handler 签名非法（可见性、`&self` + 单个 `Request`、返回 `SpringResult<Response>`、无泛型/async） |
+| `E0434` | 路由引用的中间件 Bean 不存在或未实现 `spring_web::Middleware` |
+| `E0435` | 同一方法挂了两个路由注解 |
 | `W0004` | trait 不能用于 AOP 代理 |
 | `W0005` | `#[pre_destroy]` 暂不执行 |
 | `W0200` | pointcut 没有匹配任何本地 trait 方法 |

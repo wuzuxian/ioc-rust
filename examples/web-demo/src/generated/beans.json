@@ -1,0 +1,111 @@
+{
+  "beans": [
+    {
+      "accessor": "generated::get_in_memory_user_repo",
+      "config_keys": [
+        "web-demo.next-id"
+      ],
+      "dependencies": [],
+      "effective_path": "beans::InMemoryUserRepo",
+      "lazy": false,
+      "name": "inMemoryUserRepo",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "repository",
+      "scope": "singleton",
+      "source": "src/beans.rs:25:12",
+      "struct_name": "InMemoryUserRepo",
+      "traits": [
+        {
+          "name": "UserRepo",
+          "path": "beans::UserRepo",
+          "proxy_supported": true
+        }
+      ],
+      "type_path": "beans::InMemoryUserRepo"
+    },
+    {
+      "accessor": "generated::get_user_controller",
+      "config_keys": [],
+      "dependencies": [
+        "inMemoryUserRepo"
+      ],
+      "effective_path": "beans::UserController",
+      "lazy": false,
+      "name": "userController",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "controller",
+      "scope": "singleton",
+      "source": "src/beans.rs:66:12",
+      "struct_name": "UserController",
+      "traits": [],
+      "type_path": "beans::UserController"
+    },
+    {
+      "accessor": "generated::get_web_config",
+      "config_keys": [
+        "spring.http.server.addr"
+      ],
+      "dependencies": [],
+      "effective_path": "beans::WebConfig",
+      "lazy": false,
+      "name": "webConfig",
+      "primary": false,
+      "proxied": false,
+      "public": false,
+      "role": "configuration",
+      "scope": "singleton",
+      "source": "src/beans.rs:116:19",
+      "struct_name": "WebConfig",
+      "traits": [],
+      "type_path": "beans::WebConfig"
+    },
+    {
+      "accessor": "generated::get_http_server",
+      "config_keys": [],
+      "dependencies": [
+        "webRoutes",
+        "webConfig"
+      ],
+      "effective_path": "spring_web_axum::AxumWebServer",
+      "lazy": false,
+      "name": "httpServer",
+      "primary": false,
+      "proxied": false,
+      "public": false,
+      "role": "component",
+      "scope": "singleton",
+      "source": "src/beans.rs:130:19",
+      "struct_name": "AxumWebServer",
+      "traits": [],
+      "type_path": "spring_web_axum::AxumWebServer"
+    },
+    {
+      "accessor": "generated::get_web_routes",
+      "config_keys": [],
+      "dependencies": [
+        "userController"
+      ],
+      "effective_path": "spring_web::RouteTable",
+      "lazy": false,
+      "name": "webRoutes",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "component",
+      "scope": "singleton",
+      "source": "src/beans.rs:73:12",
+      "struct_name": "RouteTable",
+      "traits": [],
+      "type_path": "spring_web::RouteTable"
+    }
+  ],
+  "definitions_path": "generated::definitions",
+  "generator": "cargo-spring",
+  "module": "generated",
+  "package": "web-demo",
+  "schema": 1
+}

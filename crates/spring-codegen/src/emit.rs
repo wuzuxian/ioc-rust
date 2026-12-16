@@ -683,6 +683,15 @@ fn render_construction(bean: &Bean, construction: &Construction) -> TokenStream 
                     ctx.config().bind::<#struct_path>(#prefix)?;
             }
         }
+        Construction::RouteTable { registrations } => {
+            quote! {
+                let mut __spring_bean = {
+                    let mut __spring_routes = ::spring_web::RouteTable::builder();
+                    #(#registrations)*
+                    __spring_routes.build()
+                };
+            }
+        }
         Construction::BeanMethod {
             parent,
             parent_type,

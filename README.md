@@ -56,6 +56,12 @@
   - 库自己运行代码生成，导出 `beans.json` 元数据与公开的 `definitions()` / 访问器
   - 应用通过 `cargo metadata` 自动发现 path/workspace/registry 依赖中的元数据
   - 应用 Bean 可以按 trait 或具体类型注入库导出的 Bean，运行时会自动合并库定义
+- **Web MVC（与底层无关）**
+  - `spring-web` 定义与 HTTP 引擎无关的 `Request` / `Response` / `Handler` / `Middleware` / `RouteTable` 抽象，handler 保持同步以兼容 AOP 静态代理
+  - 路由注解：`#[get("/users/{id}")]` / `#[post]` / `#[put]` / `#[delete]` / `#[patch]` / `#[head]` / `#[options]`，生成期校验路径语法、签名与跨 controller 重复（E0430–E0435）
+  - `cargo spring generate` 把全部路由聚合成 `webRoutes` Bean（`spring_web::RouteTable`），装配报告列出路由表
+  - `spring-web-axum` starter：`AxumWebServer` 实现 `Server` 生命周期，构造期绑端口快速失败，`spawn_blocking` 桥接阻塞 handler，优雅关闭对齐 AppContext 取消
+  - 路径参数 `{name}`、查询参数、JSON body 的中性 API；中间件按名引用 Bean（`middleware = "loggingFilter"`）
 
 ---
 
@@ -107,10 +113,11 @@ cargo spring init demo --framework-path /path/to/ioc-rust/crates/spring
 
 ## 示例项目
 
-示例由两个 crate 组成：
+示例由四个 crate 组成：
 
 - `examples/greeting-lib`：导出 `GreetingRepository` Bean 的库
 - `examples/hello-spring`：应用，注入库中的 Repository，并演示构造器注入、配置、原型作用域、生命周期和 AOP
+- `examples/web-demo`：Web MVC 示例——`#[controller]` + 路由注解 + `spring-web-axum` starter，`cargo spring dev --manifest-path examples/web-demo/Cargo.toml` 后访问 `http://localhost:9090/users/1`
 
 库侧：
 
@@ -287,7 +294,8 @@ cargo spring generate --metadata-output src/generated/beans.json
 
 | 注解 | 作用 |
 | --- | --- |
-| `#[component]` / `#[service]` / `#[repository]` / `#[controller]` | 声明组件 Bean；目前只是角色元数据，`controller` 不附带 MVC 路由 |
+| `#[component]` / `#[service]` / `#[repository]` / `#[controller]` | 声明组件 Bean；`controller` 是路由注解的唯一宿主角色 |
+| `#[get("/users/{id}")]` 等（`post` / `put` / `delete` / `patch` / `head` / `options`） | controller 方法上的路由声明；生成期校验路径与签名，聚合进 `webRoutes` Bean；可选 `middleware = "a,b"` 按名引用中间件 Bean |
 | `#[configuration]` | 配置类；可用 `#[bean]` 方法导出子 Bean，常与 `#[config_properties]` 连用 |
 | `#[config_properties(prefix = "app")]` | 用 serde 将 `app` 子树绑定到整个结构体；可单独作为 Bean 声明 |
 | `#[aspect]` | 声明切面 Bean，扫描类中的通知方法 |
@@ -591,13 +599,14 @@ Rust 与 JVM 的运行时模型不同，以下限制是刻意保留的编译期�
    - 修改注解后必须重新生成；没有运行时动态发现。
    - 目前只支持单 crate root（存在 `src/main.rs` 时优先，否则 `src/lib.rs`），`src/bin`、`tests`、`examples` 不会扫描。
 5. **未覆盖的 Spring 能力**
-   - BeanPostProcessor、循环依赖代理、异步方法、Web MVC 均不在当前范围。
+   - BeanPostProcessor、循环依赖代理、异步方法均不在当前范围；Web MVC 的异步 handler 也不支持（handler 为同步模型，见特性一节）。
    - 条件在容器构建期按定义顺序求值：条件里的 `bean` / `missing_bean` 只能看到排在前面的 Bean。被裁掉的 Bean 若被注入，启动期报 `ConditionNotMet`。
    - 条件只提供存在性/等值/组合判断，没有 Go-Spring 的 `expr:` 表达式引擎与 `OnOnce` 缓存。
    - `#[bean]` 产出的 Bean 只按具体类型或 Bean 名注入，不参与 AOP 代理，也不能声明为 trait 对象。
    - 配置类自身不能被 AOP 代理（生成期 `E0414`）；`#[bean]` 返回的第三方类型建议写全路径，否则生成期给 `W0201` 提示。
    - `Runner` / `Server` Bean 必须是单例且不能被 AOP 代理（生成期分别报 `E0402` / `E0403`）。
-   - `#[controller]` 目前只是角色标记，不生成路由。
+   - 路由注解只能出现在 `#[controller]` 的固有 impl 方法上（生成期 `E0430`）；路由只在本 crate 扫描，库 crate 导出的 controller 路由暂不合并。
+   - 应用同时定义自己的 `RouteTable` Bean 且存在路由注解时，两个 `RouteTable` 候选会按 `E0228` 处理。
 
 这些限制在 `cargo spring check` / `generate` 阶段会尽量以带文件行号的诊断报出。
 
@@ -610,11 +619,14 @@ crates/
   spring-core/     运行时：容器、生命周期（Runner/Server/AppContext）、配置、AOP、事件、Dashboard HTTP 服务
   spring-macros/   仅元数据注解：pass-through 属性宏 + SpringBean derive helper
   spring-codegen/  扫描器、依赖解析、AOP 织入规划、Rust 代码生成
+  spring-web/      与底层无关的 MVC 抽象：Request/Response/Handler/Middleware/RouteTable
+  spring-web-axum/ Axum 适配 starter：把 RouteTable 变成 Server 生命周期内的 HTTP 服务
   cargo-spring/    CLI：init / generate / check / dev
   spring/          facade：一个依赖同时获得运行时、注解与 prelude
 examples/
   greeting-lib/    导出 Repository Bean 与 beans.json 元数据的库
   hello-spring/    应用示例（跨 crate 注入 + 构造器注入 + 配置 + AOP + Dashboard）
+  web-demo/        Web MVC 示例（controller 路由注解 + axum starter）
 docs/              Dashboard 截图
 ```
 
@@ -659,8 +671,9 @@ cargo spring check --manifest-path examples/hello-spring/Cargo.toml
 - Dashboard 多实例聚合、调用耗时指标、鉴权
 - 更完整的 AspectJ pointcut / advice 参数绑定
 - 增量生成、文件监听、构建脚本集成
-- Dashboard 多实例聚合、调用耗时指标、鉴权
 - 异步 Bean 与响应式方法支持
+- 路由元数据进 `beans.json`：跨 crate 库 controller 的路由合并
+- 更多 HTTP 引擎适配（如基于 `tiny_http` 的参考实现）
 
 ---
 

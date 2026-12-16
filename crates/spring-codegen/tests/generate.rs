@@ -1333,3 +1333,290 @@ pub struct Client {
     assert!(decision.contains("| mainStore |"), "{decision}");
     assert!(decision.contains("primary candidate"), "{decision}");
 }
+
+const ROUTE_SOURCE: &str = r#"
+use spring::prelude::*;
+
+pub trait UserRepo: Send + Sync {
+    fn find(&self, id: i64) -> SpringResult<String>;
+}
+
+#[service]
+pub struct UserRepoImpl;
+
+impl UserRepo for UserRepoImpl {
+    fn find(&self, id: i64) -> SpringResult<String> {
+        Ok(format!("user-{id}"))
+    }
+}
+
+#[controller]
+pub struct UserController {
+    #[inject]
+    pub(crate) repo: Arc<dyn UserRepo>,
+}
+
+impl UserController {
+    #[get("/users/{id}")]
+    pub fn get_user(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+
+    #[post("/users", middleware = "loggingFilter")]
+    pub fn create_user(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(201, "created"))
+    }
+}
+
+#[service]
+pub struct LoggingFilter;
+
+impl Middleware for LoggingFilter {
+    fn process(
+        &self,
+        request: Request,
+        next: &dyn Fn(Request) -> SpringResult<Response>,
+    ) -> SpringResult<Response> {
+        next(request)
+    }
+}
+"#;
+
+#[test]
+fn routes_generate_web_routes_bean() {
+    let directory = project(ROUTE_SOURCE);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("generated code"));
+
+    assert!(code.contains("spring_web::RouteTable::builder"), "{code}");
+    assert!(code.contains("RouteDef::get(\"/users/{id}\","), "{code}");
+    assert!(code.contains("RouteDef::post(\"/users\","), "{code}");
+    assert!(code.contains(".with_middleware"), "{code}");
+    assert!(
+        code.contains("Arc<dyn::spring_web::Middleware>=ctx.require"),
+        "{code}"
+    );
+    assert!(
+        code.contains("ctx.require::<crate::beans::UserController>(\"userController\")"),
+        "{code}"
+    );
+    assert!(
+        code.contains("ctx.require::<::spring_web::RouteTable>(\"webRoutes\")"),
+        "{code}"
+    );
+    assert!(code.contains("get_web_routes"), "{code}");
+}
+
+#[test]
+fn wiring_report_lists_routes() {
+    let directory = project(ROUTE_SOURCE);
+    let outcome = outcome(&directory);
+    let report = outcome.report.expect("report should be generated");
+
+    assert!(report.contains("## Routes"), "{report}");
+    assert!(report.contains("| GET | `/users/{id}` |"), "{report}");
+    assert!(report.contains("| POST | `/users` |"), "{report}");
+    assert!(report.contains("`loggingFilter`"), "{report}");
+}
+
+#[test]
+fn route_on_non_controller_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service]
+pub struct Thing;
+
+impl Thing {
+    #[get("/things")]
+    pub fn list(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0430");
+}
+
+#[test]
+fn duplicate_routes_are_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct First;
+
+impl First {
+    #[get("/shared")]
+    pub fn one(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+
+#[controller]
+pub struct Second;
+
+impl Second {
+    #[get("/shared")]
+    pub fn two(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0432");
+}
+
+#[test]
+fn invalid_route_path_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[get("no-leading-slash")]
+    pub fn list(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0431");
+}
+
+#[test]
+fn invalid_route_handler_signature_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[get("/things")]
+    pub fn list(&self) -> SpringResult<Response> {
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0433");
+}
+
+#[test]
+fn missing_route_middleware_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[get("/things", middleware = "nope")]
+    pub fn list(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0434");
+}
+
+#[test]
+fn route_middleware_without_trait_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[get("/things", middleware = "guard")]
+    pub fn list(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+
+#[service]
+pub struct Guard;
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0434");
+}
+
+#[test]
+fn double_route_annotation_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[get("/things")]
+    #[post("/things")]
+    pub fn list(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0435");
+}
+
+#[test]
+fn bean_server_flag_emits_server_hook() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[get("/things")]
+    pub fn list(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+
+#[configuration]
+pub(crate) struct WebConfig {
+    #[value("spring.http.server.addr", default = ":9090")]
+    pub(crate) addr: String,
+}
+
+impl WebConfig {
+    #[bean(server)]
+    pub(crate) fn http_server(
+        &self,
+        routes: Arc<RouteTable>,
+    ) -> SpringResult<Arc<AxumWebServer>> {
+        let server = AxumWebServer::new(routes, &self.addr)?;
+        Ok(Arc::new(server))
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("generated code"));
+
+    assert!(code.contains("builder.server(__spring_server_"), "{code}");
+    assert!(
+        code.contains("ctx.require::<::spring_web::RouteTable>(\"webRoutes\")"),
+        "{code}"
+    );
+}

@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
-use syn::{Expr, GenericArgument, Lit, PathArguments, ReturnType, Type, TypeParamBound};
+use syn::{Expr, GenericArgument, Lit, LitStr, PathArguments, ReturnType, Type, TypeParamBound};
 
-use crate::ast::{AdviceKind, Bean, Construction, Model, StructKind, ValueSpec};
+use crate::ast::{snake_case, AdviceKind, Bean, Construction, Model, StructKind, ValueSpec};
 use crate::diagnostic::{Diagnostic, SourceRef};
 use crate::imports::ImportedPackages;
 use crate::pointcut;
@@ -38,6 +38,7 @@ pub fn resolve(mut model: Model, imports: ImportedPackages) -> ResolvedModel {
     validate_advices(&advices, &mut model.diagnostics);
     validate_lifecycle_beans(&mut model);
     validate_factory_methods(&mut model);
+    synthesize_route_table(&mut model, &imports);
     let decisions = resolve_dependencies(&mut model, &imports);
     detect_cycles(&mut model);
     validate_accessor_names(&mut model);
@@ -75,6 +76,249 @@ fn validate_factory_methods(model: &mut Model) {
         }
     }
     model.diagnostics.extend(diagnostics);
+}
+
+/// Builds the synthetic `webRoutes` bean from every annotated route, so a
+/// single `spring_web::RouteTable` bean can be injected into an HTTP server
+/// starter. Runs after AOP planning (controller effective types are known)
+/// and before dependency resolution (the bean joins topology and cycles).
+fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
+    let mut diagnostics = Vec::new();
+
+    let mut seen: HashMap<(&str, &str), &str> = HashMap::new();
+    for bean in &model.beans {
+        for route in &bean.routes {
+            let key = (route.method.as_str(), route.path.as_str());
+            if let Some(previous) = seen.get(&key) {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0432",
+                        format!(
+                            "route {} `{}` is declared by both `{previous}` and `{}`; HTTP routing requires unique verb + path pairs",
+                            route.method, route.path, bean.name
+                        ),
+                    )
+                    .at(&route.source),
+                );
+                continue;
+            }
+            seen.insert(key, bean.name.as_str());
+        }
+    }
+    if !diagnostics.is_empty() {
+        model.diagnostics.extend(diagnostics);
+        return;
+    }
+
+    let controllers: Vec<&Bean> = model
+        .beans
+        .iter()
+        .filter(|bean| !bean.routes.is_empty())
+        .collect();
+    if controllers.is_empty() {
+        return;
+    }
+
+    // Resolve middleware beans up front: each must exist (locally or as an
+    // exported library bean) and implement `spring_web::Middleware`.
+    struct MiddlewareRef {
+        bean_name: String,
+        effective_type: TokenStream,
+    }
+    let mut middleware_refs: HashMap<String, MiddlewareRef> = HashMap::new();
+    let mut middleware_order: Vec<String> = Vec::new();
+    let find_bean = |name: &str| -> Option<(String, TokenStream)> {
+        for bean in &model.beans {
+            if bean.name == name {
+                return Some((bean.name.clone(), effective_type_path(bean)));
+            }
+        }
+        for package in &imports.packages {
+            for bean in &package.beans {
+                if bean.name == name && bean.public {
+                    let path = &bean.effective_path;
+                    return Some((bean.name.clone(), quote!(#path)));
+                }
+            }
+        }
+        None
+    };
+    let implements_middleware = |name: &str| -> bool {
+        let local = model
+            .beans
+            .iter()
+            .find(|bean| bean.name == name)
+            .map(|bean| {
+                bean.traits
+                    .iter()
+                    .any(|trait_use| trait_use.name == "Middleware")
+            })
+            .unwrap_or(false);
+        local
+            || imports.packages.iter().any(|package| {
+                package
+                    .beans
+                    .iter()
+                    .filter(|bean| bean.name == name && bean.public)
+                    .any(|bean| {
+                        bean.traits
+                            .iter()
+                            .any(|trait_use| trait_use.name == "Middleware")
+                    })
+            })
+    };
+    for controller in &controllers {
+        for route in &controller.routes {
+            for name in &route.middleware {
+                if middleware_refs.contains_key(name) {
+                    continue;
+                }
+                let Some((bean_name, effective_type)) = find_bean(name) else {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0434",
+                            format!(
+                                "route `{} {}` on bean `{}` refers to middleware bean `{name}`, which is not defined or exported",
+                                route.method, route.path, controller.name
+                            ),
+                        )
+                        .at(&route.source),
+                    );
+                    continue;
+                };
+                if !implements_middleware(name) {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0434",
+                            format!(
+                                "bean `{name}` is referenced as route middleware by `{}` on `{}` but does not implement `spring_web::Middleware`",
+                                route.path, controller.name
+                            ),
+                        )
+                        .at(&route.source),
+                    );
+                    continue;
+                }
+                middleware_refs.insert(
+                    name.clone(),
+                    MiddlewareRef {
+                        bean_name,
+                        effective_type,
+                    },
+                );
+                middleware_order.push(name.clone());
+            }
+        }
+    }
+    if !diagnostics.is_empty() {
+        model.diagnostics.extend(diagnostics);
+        return;
+    }
+
+    let mut registrations: Vec<TokenStream> = Vec::new();
+    for middleware_name in &middleware_order {
+        let middleware = &middleware_refs[middleware_name];
+        let effective_type = &middleware.effective_type;
+        let bean_literal = LitStr::new(&middleware.bean_name, Span::call_site());
+        let var = format_ident!("__spring_mw_{}", snake_case(middleware_name));
+        registrations.push(quote! {
+            let #var: std::sync::Arc<dyn ::spring_web::Middleware> =
+                ctx.require::<#effective_type>(#bean_literal)?;
+        });
+    }
+    for controller in &controllers {
+        let effective_type = effective_type_path(controller);
+        let bean_literal = LitStr::new(&controller.name, Span::call_site());
+        let mut route_calls = Vec::new();
+        for route in &controller.routes {
+            let handler = &route.handler;
+            let path_literal = LitStr::new(&route.path, Span::call_site());
+            let verb = match route.method.as_str() {
+                "GET" => quote!(get),
+                "POST" => quote!(post),
+                "PUT" => quote!(put),
+                "DELETE" => quote!(delete),
+                "PATCH" => quote!(patch),
+                "HEAD" => quote!(head),
+                "OPTIONS" => quote!(options),
+                other => {
+                    unreachable!("route verbs are validated at scan time: {other}")
+                }
+            };
+            let mut with_middleware = Vec::new();
+            for name in &route.middleware {
+                let var = format_ident!("__spring_mw_{}", snake_case(name));
+                with_middleware.push(quote! {
+                    .with_middleware(std::sync::Arc::clone(&#var))
+                });
+            }
+            route_calls.push(quote! {
+                __spring_routes = __spring_routes.route(
+                    ::spring_web::RouteDef::#verb(
+                        #path_literal,
+                        ::spring_web::handler_fn({
+                            let __spring_controller = std::sync::Arc::clone(&__spring_controller);
+                            move |__spring_request| {
+                                __spring_controller.#handler(__spring_request)
+                            }
+                        }),
+                    )
+                    #(#with_middleware)*
+                );
+            });
+        }
+        registrations.push(quote! {
+            {
+                let __spring_controller: std::sync::Arc<#effective_type> =
+                    ctx.require::<#effective_type>(#bean_literal)?;
+                #(#route_calls)*
+            }
+        });
+    }
+
+    let source = controllers
+        .first()
+        .and_then(|bean| bean.routes.first())
+        .map(|route| route.source.clone())
+        .expect("controllers have at least one route");
+
+    model.beans.push(Bean {
+        name: "webRoutes".to_string(),
+        struct_name: "RouteTable".to_string(),
+        public: true,
+        kind: StructKind::Named,
+        type_path: syn::parse_str::<syn::Path>("::spring_web::RouteTable")
+            .expect("static path parses"),
+        role: crate::ast::Role::Component,
+        scope: crate::ast::Scope::Singleton,
+        lazy: false,
+        primary: false,
+        source,
+        fields: Vec::new(),
+        constructor: None,
+        post_construct: None,
+        pre_destroy: None,
+        factory_method: None,
+        condition: None,
+        is_runner: false,
+        is_server: false,
+        config_properties: None,
+        traits: Vec::new(),
+        advice_methods: Vec::new(),
+        aspect_order: 0,
+        routes: Vec::new(),
+        construction: Some(Construction::RouteTable { registrations }),
+        dependencies: controllers
+            .iter()
+            .map(|bean| bean.name.clone())
+            .chain(middleware_order.clone())
+            .collect(),
+        config_keys: Vec::new(),
+        effective_type_name: "RouteTable".to_string(),
+        proxied: false,
+        advised_methods: Default::default(),
+        proxy_advices: Vec::new(),
+    });
 }
 
 fn validate_lifecycle_beans(model: &mut Model) {
@@ -199,6 +443,10 @@ fn framework_path(name: &str) -> Option<&'static str> {
         "AdviceKind" => Some("::spring::aop::AdviceKind"),
         "BoxedValue" => Some("::spring::aop::BoxedValue"),
         "ProceedFn" => Some("::spring::aop::ProceedFn"),
+        "RouteTable" => Some("::spring_web::RouteTable"),
+        "RouteDef" => Some("::spring_web::RouteDef"),
+        "HttpServerProperties" => Some("::spring_web::HttpServerProperties"),
+        "Middleware" => Some("::spring_web::Middleware"),
         _ => None,
     }
 }
@@ -714,6 +962,16 @@ impl<'a> DependencyResolver<'a> {
     ) -> Resolution {
         let mut dependencies = bean.dependencies.clone();
         let mut config_keys = Vec::new();
+
+        // Synthetic beans (e.g. the route table) carry a fully rendered
+        // construction; nothing to resolve.
+        if let Some(precomputed) = &bean.construction {
+            return Resolution {
+                construction: precomputed.clone(),
+                dependencies,
+                config_keys,
+            };
+        }
 
         let construction = if let Some(prefix) = &bean.config_properties {
             if bean.constructor.is_some() {

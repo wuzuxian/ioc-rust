@@ -1,0 +1,12 @@
+[package]
+name = "spring-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Transport-agnostic MVC abstractions (request/response, routes, middleware) for the Rust Spring framework"
+
+[dependencies]
+spring = { path = "../spring" }
+serde.workspace = true
+serde_json.workspace = true

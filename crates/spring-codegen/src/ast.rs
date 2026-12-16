@@ -233,6 +233,20 @@ pub struct AdviceMethod {
     pub source: SourceRef,
 }
 
+/// A route annotation on a controller method, e.g. `#[get("/users/{id}")]`.
+#[derive(Clone, Debug)]
+pub struct RouteSpec {
+    /// HTTP verb in canonical uppercase form, e.g. `GET`.
+    pub method: String,
+    /// Path template starting with `/`; parameters use `{name}` segments.
+    pub path: String,
+    /// Middleware bean names in declaration order (outermost first).
+    pub middleware: Vec<String>,
+    /// The controller method invoked for this route.
+    pub handler: Ident,
+    pub source: SourceRef,
+}
+
 #[derive(Clone, Debug)]
 pub struct TraitUse {
     pub name: String,
@@ -270,6 +284,7 @@ pub struct Bean {
     pub traits: Vec<TraitUse>,
     pub advice_methods: Vec<AdviceMethod>,
     pub aspect_order: i32,
+    pub routes: Vec<RouteSpec>,
     pub construction: Option<Construction>,
     pub dependencies: Vec<String>,
     pub config_keys: Vec<String>,
@@ -298,6 +313,12 @@ pub enum Construction {
         method: Ident,
         returns_result: bool,
         args: Vec<TokenStream>,
+    },
+    /// Synthetic bean aggregating annotated routes into a
+    /// `spring_web::RouteTable`. The registrations are fully rendered by the
+    /// resolver because they need each controller's effective (proxied) type.
+    RouteTable {
+        registrations: Vec<TokenStream>,
     },
 }
 
@@ -836,6 +857,7 @@ impl Scanner {
             traits: Vec::new(),
             advice_methods: Vec::new(),
             aspect_order: args.order.unwrap_or(0),
+            routes: Vec::new(),
             construction: None,
             dependencies: Vec::new(),
             config_keys: Vec::new(),
@@ -1275,6 +1297,8 @@ impl Scanner {
                 );
             }
 
+            self.attach_route_method(bean_index, method);
+
             if let Some(attr) = find_attr(&method.attrs, "bean") {
                 self.attach_bean_method(bean_index, method, attr);
             }
@@ -1473,11 +1497,12 @@ impl Scanner {
             }),
             condition: bean_condition,
             is_runner: false,
-            is_server: false,
+            is_server: args.server,
             config_properties: None,
             traits: Vec::new(),
             advice_methods: Vec::new(),
             aspect_order: 0,
+            routes: Vec::new(),
             construction: None,
             dependencies: Vec::new(),
             config_keys: Vec::new(),
@@ -1485,6 +1510,97 @@ impl Scanner {
             proxied: false,
             advised_methods: BTreeMap::new(),
             proxy_advices: Vec::new(),
+        });
+    }
+
+    /// Collects a route annotation (`#[get(...)]`, `#[post(...)]`, …) from an
+    /// inherent controller method into `Bean.routes`.
+    fn attach_route_method(&mut self, bean_index: usize, raw: &RawMethod) {
+        let mut matched: Option<(String, &'static str, &Attribute)> = None;
+        for attr in &raw.attrs {
+            let name = attr_last_name(attr);
+            if let Some((_, verb)) = ROUTE_ATTRS.iter().find(|(attr_name, _)| *attr_name == name) {
+                if let Some((previous_name, _, _)) = matched {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0435",
+                            format!(
+                                "method `{}` carries two route annotations (`{previous_name}` and `{name}`); a handler serves exactly one verb + path",
+                                raw.sig.ident
+                            ),
+                        )
+                        .at(&raw.source),
+                    );
+                    return;
+                }
+                matched = Some((name, verb, attr));
+            }
+        }
+        let Some((attr_name, verb, attr)) = matched else {
+            return;
+        };
+
+        let bean_name = self.beans[bean_index].name.clone();
+        if self.beans[bean_index].role != Role::Controller {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0430",
+                    format!(
+                        "route annotation `#{attr_name}` is only valid on methods of a `#[controller]` bean; `{bean_name}` is a `{}`",
+                        self.beans[bean_index].role.variant()
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        }
+
+        let spec = match parse_route_attr(attr) {
+            Ok((path, middleware)) => (path, middleware),
+            Err(error) => {
+                self.push_syn_error("E0431", error);
+                return;
+            }
+        };
+        let (path, middleware) = spec;
+        if let Err(message) = validate_route_path(&path) {
+            self.diagnostics
+                .push(Diagnostic::error("E0431", message).at(&raw.source));
+            return;
+        }
+        if !is_accessible(&raw.vis) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0433",
+                    format!(
+                        "route handler `{}` of bean `{bean_name}` must be `pub` or `pub(crate)` so generated code can call it",
+                        raw.sig.ident
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        }
+        if let Err(code) = validate_route_signature(&raw.sig) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    code,
+                    format!(
+                        "`#{attr_name}(\"{path}\")` handler `{}` of bean `{bean_name}` must take `&self` plus one `Request` argument and return `SpringResult<Response>` without generics or async",
+                        raw.sig.ident
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        }
+
+        self.beans[bean_index].routes.push(RouteSpec {
+            method: verb.to_string(),
+            path,
+            middleware,
+            handler: raw.sig.ident.clone(),
+            source: raw.source.clone(),
         });
     }
 
@@ -1622,6 +1738,7 @@ struct StereoArgs {
     lazy: bool,
     primary: bool,
     order: Option<i32>,
+    server: bool,
 }
 
 fn has_any_stereotype(attrs: &[Attribute]) -> Option<(&'static str, Role)> {
@@ -1832,12 +1949,19 @@ fn parse_stereo_args(attr: &Attribute) -> syn::Result<StereoArgs> {
                     } else {
                         args.primary = true;
                     }
+                } else if meta.path.is_ident("server") {
+                    if meta.input.peek(Token![=]) {
+                        let value: LitBool = meta.value()?.parse()?;
+                        args.server = value.value();
+                    } else {
+                        args.server = true;
+                    }
                 } else if meta.path.is_ident("order") {
                     let value: LitInt = meta.value()?.parse()?;
                     args.order = Some(value.base10_parse()?);
                 } else {
                     return Err(meta.error(
-                        "unsupported annotation argument; expected name, scope, lazy, primary or order",
+                        "unsupported annotation argument; expected name, scope, lazy, primary, server or order",
                     ));
                 }
                 Ok(())
@@ -2078,6 +2202,140 @@ fn parse_value_attr(attr: &Attribute) -> syn::Result<ValueSpec> {
             default,
         })
     })
+}
+
+/// Route annotations recognised on controller methods: attr name → HTTP verb.
+const ROUTE_ATTRS: &[(&str, &str)] = &[
+    ("get", "GET"),
+    ("post", "POST"),
+    ("put", "PUT"),
+    ("delete", "DELETE"),
+    ("patch", "PATCH"),
+    ("head", "HEAD"),
+    ("options", "OPTIONS"),
+];
+
+/// Parses `#[get("/users/{id}", middleware = "auth,logging")]` into the path
+/// template and the ordered middleware bean names.
+fn parse_route_attr(attr: &Attribute) -> syn::Result<(String, Vec<String>)> {
+    attr.parse_args_with(|input: ParseStream| {
+        let path: LitStr = input.parse().map_err(|_| {
+            syn::Error::new(
+                input.span(),
+                "expected a path template string, e.g. #[get(\"/users/{id}\")]",
+            )
+        })?;
+        let mut middleware = Vec::new();
+        while !input.is_empty() {
+            input.parse::<Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            let ident: Ident = input.parse()?;
+            if ident == "middleware" {
+                input.parse::<Token![=]>()?;
+                let value: LitStr = input.parse()?;
+                middleware.extend(
+                    value
+                        .value()
+                        .split(',')
+                        .map(|name| name.trim().to_string())
+                        .filter(|name| !name.is_empty()),
+                );
+            } else {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    "unsupported route argument; expected `middleware = \"bean,bean\"`",
+                ));
+            }
+        }
+        Ok((path.value(), middleware))
+    })
+}
+
+/// Validates a `{name}` path template; returns a diagnostic message on the
+/// first violated rule.
+fn validate_route_path(path: &str) -> Result<(), String> {
+    if !path.starts_with('/') {
+        return Err(format!("route path `{path}` must start with `/`"));
+    }
+    for rest in path.split('{').skip(1) {
+        let Some((name, after)) = rest.split_once('}') else {
+            return Err(format!("route path `{path}` has an unclosed `{{`"));
+        };
+        if name.is_empty() {
+            return Err(format!("route path `{path}` has an empty parameter name"));
+        }
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!(
+                "route path `{path}` parameter `{name}` must be an ASCII identifier"
+            ));
+        }
+        if after.contains('{') {
+            return Err(format!("route path `{path}` nests parameter placeholders"));
+        }
+    }
+    Ok(())
+}
+
+/// `Err(code)` when a route handler signature cannot be wired: visibility,
+/// receiver, parameter, return type, generics or async.
+fn validate_route_signature(sig: &syn::Signature) -> Result<(), &'static str> {
+    if sig.asyncness.is_some() || !sig.generics.params.is_empty() {
+        return Err("E0433");
+    }
+    let Some(receiver) = sig.receiver() else {
+        return Err("E0433");
+    };
+    if receiver.reference.is_none() || receiver.mutability.is_some() {
+        return Err("E0433");
+    }
+    let mut typed = 0;
+    let mut request_param = false;
+    for input in &sig.inputs {
+        if let syn::FnArg::Typed(pat_type) = input {
+            typed += 1;
+            if type_last_ident(&pat_type.ty).as_deref() == Some("Request") {
+                request_param = true;
+            }
+        }
+    }
+    if typed != 1 || !request_param {
+        return Err("E0433");
+    }
+    let ReturnType::Type(_, output) = &sig.output else {
+        return Err("E0433");
+    };
+    let (outer, inner) = match unwrap_result_like(output) {
+        Some(parts) => parts,
+        None => return Err("E0433"),
+    };
+    let _ = outer;
+    if type_last_ident(&inner).as_deref() != Some("Response") {
+        return Err("E0433");
+    }
+    Ok(())
+}
+
+/// Matches `SpringResult<T>` / `Result<T, _>` / `Result<T, E>` shapes and
+/// returns `(outer_ident_string, T)`.
+fn unwrap_result_like(ty: &Type) -> Option<(String, Type)> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    let outer = segment.ident.to_string();
+    if outer != "SpringResult" && outer != "Result" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    let first = args.args.first()?;
+    let syn::GenericArgument::Type(Type::Path(inner)) = first else {
+        return None;
+    };
+    Some((outer, Type::Path(inner.clone())))
 }
 
 fn parse_advice_attr(attr: &Attribute) -> syn::Result<(String, Option<i32>)> {
