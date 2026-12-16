@@ -360,6 +360,14 @@ fn render_definition(
     let source_line = bean.source.line as u32;
     let order = index as i32;
     let effective_type = effective_type_path(bean);
+    // `get_by_type` matches this id; trait-object beans are stored behind a
+    // sized `Arc<Arc<dyn Trait>>` wrapper, so the registered id is the
+    // wrapper type (`TypeId::of` alone also accepts unsized types, but the
+    // runtime downcasts can only ever produce sized handles).
+    let type_id_target = bean.trait_object.as_ref().map_or_else(
+        || effective_type.clone(),
+        |trait_object| quote!(std::sync::Arc<#trait_object>),
+    );
 
     let dependencies: Vec<LitStr> = bean
         .dependencies
@@ -453,7 +461,7 @@ fn render_definition(
                 .lazy(#lazy)
                 .primary(#primary)
                 .order(#order)
-                .type_id(std::any::TypeId::of::<#effective_type>())
+                .type_id(std::any::TypeId::of::<#type_id_target>())
                 .source(#source_file, #source_line);
             #(#steps)*
             builder.factory(#factory_ident).build()
@@ -568,32 +576,63 @@ fn render_destroy(bean: &Bean, ident: &Ident) -> TokenStream {
     }
 }
 
+/// The expression turning a stored bean instance into its lifecycle handle:
+/// a plain concrete downcast for stereotype structs; for `#[bean]` methods
+/// returning lifecycle trait objects, the instance is stored as the sized
+/// wrapper `Arc<Arc<dyn Trait>>` (`Any` downcasts need `Sized`), so the
+/// downcast targets the wrapper and the payload is unwrapped.
+fn caster_handle(bean: &Bean, target: &syn::Path) -> TokenStream {
+    if let Some(trait_object) = &bean.trait_object {
+        quote! {
+            instance
+                .clone()
+                .downcast::<std::sync::Arc<#trait_object>>()
+                .ok()
+                .map(|bean| std::sync::Arc::unwrap_or_clone(bean))
+        }
+    } else {
+        quote! { instance.clone().downcast::<#target>().ok() }
+    }
+}
+
 fn render_lifecycle_caster(bean: &Bean, ident: &Ident, kind: LifecycleKind) -> TokenStream {
     let target = &bean.type_path;
     match kind {
         LifecycleKind::Runner | LifecycleKind::Server => {
             let trait_ident = format_ident!("{}", kind.trait_name());
-            quote! {
-                fn #ident(
-                    instance: &::spring::BeanInstance,
-                ) -> Option<std::sync::Arc<dyn ::spring::#trait_ident>> {
-                    instance
-                        .clone()
-                        .downcast::<#target>()
-                        .ok()
-                        .map(|bean| bean as std::sync::Arc<dyn ::spring::#trait_ident>)
+            if let Some(trait_object) = &bean.trait_object {
+                quote! {
+                    fn #ident(
+                        instance: &::spring::BeanInstance,
+                    ) -> Option<std::sync::Arc<dyn ::spring::#trait_ident>> {
+                        instance
+                            .clone()
+                            .downcast::<std::sync::Arc<#trait_object>>()
+                            .ok()
+                            .map(|bean| std::sync::Arc::unwrap_or_clone(bean))
+                    }
+                }
+            } else {
+                quote! {
+                    fn #ident(
+                        instance: &::spring::BeanInstance,
+                    ) -> Option<std::sync::Arc<dyn ::spring::#trait_ident>> {
+                        instance
+                            .clone()
+                            .downcast::<#target>()
+                            .ok()
+                            .map(|bean| bean as std::sync::Arc<dyn ::spring::#trait_ident>)
+                    }
                 }
             }
         }
         LifecycleKind::AsyncRunner => {
+            let handle = caster_handle(bean, target);
             quote! {
                 fn #ident(
                     instance: &::spring::BeanInstance,
                 ) -> Option<std::sync::Arc<dyn ::spring::Runner>> {
-                    instance
-                        .clone()
-                        .downcast::<#target>()
-                        .ok()
+                    #handle
                         .map(|bean| {
                             std::sync::Arc::new(::spring::AsyncRunnerAdapter::new(bean))
                                 as std::sync::Arc<dyn ::spring::Runner>
@@ -602,14 +641,12 @@ fn render_lifecycle_caster(bean: &Bean, ident: &Ident, kind: LifecycleKind) -> T
             }
         }
         LifecycleKind::AsyncServer => {
+            let handle = caster_handle(bean, target);
             quote! {
                 fn #ident(
                     instance: &::spring::BeanInstance,
                 ) -> Option<std::sync::Arc<dyn ::spring::Server>> {
-                    instance
-                        .clone()
-                        .downcast::<#target>()
-                        .ok()
+                    #handle
                         .map(|bean| {
                             std::sync::Arc::new(::spring::AsyncServerAdapter::new(bean))
                                 as std::sync::Arc<dyn ::spring::Server>
@@ -659,9 +696,19 @@ fn render_factory(bean: &Bean, resolved: &ResolvedModel, factory_ident: &Ident) 
     });
 
     let instance = if bean.factory_method.is_some() {
-        quote! {
-            let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
-                __spring_bean;
+        if bean.trait_object.is_some() {
+            // Trait-object lifecycles (`Arc<dyn Server>` returns) are stored
+            // behind a sized wrapper: `Any` downcasts need a `Sized` type,
+            // so the fat pointer itself becomes the stored value.
+            quote! {
+                let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+                    std::sync::Arc::new(__spring_bean);
+            }
+        } else {
+            quote! {
+                let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+                    __spring_bean;
+            }
         }
     } else if bean.proxied {
         let proxy = format_ident!("{}", bean.effective_type_name);
@@ -816,17 +863,31 @@ fn render_accessor(bean: &Bean) -> TokenStream {
     let function = format_ident!("get_{}", crate::ast::snake_case(&bean.name));
     let bean_name = &bean.name;
     let effective_type = effective_type_path(bean);
-    quote! {
-        pub fn #function(
-            ctx: &::spring::Container,
-        ) -> ::spring::SpringResult<std::sync::Arc<#effective_type>> {
-            ctx.require::<#effective_type>(#bean_name)
+    if let Some(trait_object) = &bean.trait_object {
+        // The instance is stored as the sized wrapper `Arc<Arc<dyn Trait>>`.
+        quote! {
+            pub fn #function(
+                ctx: &::spring::Container,
+            ) -> ::spring::SpringResult<std::sync::Arc<#trait_object>> {
+                ctx.require::<std::sync::Arc<#trait_object>>(#bean_name)
+                    .map(|bean| std::sync::Arc::unwrap_or_clone(bean))
+            }
+        }
+    } else {
+        quote! {
+            pub fn #function(
+                ctx: &::spring::Container,
+            ) -> ::spring::SpringResult<std::sync::Arc<#effective_type>> {
+                ctx.require::<#effective_type>(#bean_name)
+            }
         }
     }
 }
 
 fn effective_type_path(bean: &Bean) -> TokenStream {
-    if bean.proxied {
+    if let Some(trait_object) = &bean.trait_object {
+        quote!(#trait_object)
+    } else if bean.proxied {
         let ident = format_ident!("{}", bean.effective_type_name);
         quote!(#ident)
     } else {

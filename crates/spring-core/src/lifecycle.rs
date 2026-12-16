@@ -208,6 +208,15 @@ pub trait Server: Send + Sync {
     fn name(&self) -> &str {
         "server"
     }
+
+    /// How long shutdown may wait for this server to drain in-flight work
+    /// after `stop()`. `None` (the default) waits unboundedly unless a
+    /// builder-level [`crate::SpringApplication::drain_timeout`] fallback is
+    /// set; a server exceeding its budget is abandoned and recorded with a
+    /// `shutdown_timeout` event while the rest of the shutdown proceeds.
+    fn drain_timeout(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// The async counterpart of [`Server`]. The framework drives it on the shared
@@ -221,6 +230,11 @@ pub trait AsyncServer: Send + Sync {
 
     fn name(&self) -> &str {
         "server"
+    }
+
+    /// Drain budget for shutdown; see [`Server::drain_timeout`].
+    fn drain_timeout(&self) -> Option<Duration> {
+        None
     }
 }
 
@@ -266,6 +280,10 @@ impl Server for AsyncServerAdapter {
     fn stop(&self) -> SpringResult<()> {
         self.inner.stop()
     }
+
+    fn drain_timeout(&self) -> Option<Duration> {
+        self.inner.drain_timeout()
+    }
 }
 
 /// Barrier shared by every server: once all of them reported ready, the
@@ -296,7 +314,9 @@ struct ReadyState {
 }
 
 impl ReadySignal {
-    pub(crate) fn new(pending: usize) -> Self {
+    /// Creates a barrier waiting for `pending` servers. Public so tests and
+    /// embedders can drive `Server::run` outside `SpringApplication`.
+    pub fn new(pending: usize) -> Self {
         let initial = ReadySnapshot {
             released: pending == 0,
             aborted: false,

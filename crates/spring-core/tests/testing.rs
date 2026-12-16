@@ -121,3 +121,46 @@ fn test_context_can_swap_a_bean_for_a_mock() {
     let value = app.get::<String>("repository").unwrap();
     assert_eq!(value.as_str(), "in-memory");
 }
+
+/// Async runners registered through the builder run through the same
+/// `AsyncRunnerAdapter` application start-up uses — no hand-built
+/// `BeanDefinition` needed. Requires the multi-thread flavor: the adapter
+/// bridges with `block_on`, which parks a worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn async_runners_execute_through_test_context() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use spring_core::lifecycle::{AppContext, AsyncRunner};
+    use spring_core::SpringResult;
+    use spring_core::TestContext;
+
+    struct AsyncWarmup {
+        ticks: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl AsyncRunner for AsyncWarmup {
+        async fn run(&self, _ctx: &AppContext) -> SpringResult<()> {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            self.ticks.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let ctx = TestContext::builder()
+        .async_runner(
+            "warmup",
+            Arc::new(AsyncWarmup {
+                ticks: ticks.clone(),
+            }),
+        )
+        .build()
+        .unwrap();
+    ctx.refresh().unwrap();
+    ctx.run_runners().unwrap();
+    assert_eq!(ticks.load(Ordering::SeqCst), 1);
+    ctx.close();
+}

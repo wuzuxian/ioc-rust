@@ -1,6 +1,8 @@
 //! Request/response model shared by every transport adapter.
 
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -96,7 +98,12 @@ impl HeaderMap {
 
 /// A framework-agnostic incoming request. The adapter fills every field; the
 /// route parameters are set once the adapter matched the path template.
-#[derive(Debug, Clone)]
+///
+/// Extensions carry request-scoped data (authenticated identity, request ids,
+/// …) from middleware to handlers without touching route signatures. Cloning
+/// a request shares the extension values, matching how adapters and
+/// middlewares pass requests along.
+#[derive(Clone)]
 pub struct Request {
     pub method: HttpMethod,
     /// Percent-decoded request path without the query string, always
@@ -107,6 +114,21 @@ pub struct Request {
     headers: HeaderMap,
     body: Vec<u8>,
     path_params: HashMap<String, String>,
+    extensions: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("raw_query", &self.raw_query)
+            .field("headers", &self.headers)
+            .field("body", &self.body)
+            .field("path_params", &self.path_params)
+            .field("extensions", &self.extensions.len())
+            .finish()
+    }
 }
 
 impl Request {
@@ -118,6 +140,7 @@ impl Request {
             headers: HeaderMap::new(),
             body: Vec::new(),
             path_params: HashMap::new(),
+            extensions: HashMap::new(),
         }
     }
 
@@ -194,6 +217,38 @@ impl Request {
             message: format!("invalid JSON body: {error}"),
         })
     }
+
+    /// Stores a typed request-scoped value, replacing any previous value of
+    /// the same type. Middlewares install data here; handlers read it back
+    /// with [`Request::extension`] — no route signature changes needed.
+    pub fn set_extension<T: Any + Send + Sync>(&mut self, value: T) {
+        self.extensions.insert(TypeId::of::<T>(), Arc::new(value));
+    }
+
+    /// Builder variant of [`Request::set_extension`].
+    pub fn with_extension<T: Any + Send + Sync>(mut self, value: T) -> Self {
+        self.set_extension(value);
+        self
+    }
+
+    /// A shared clone of the value stored under `T`, if any.
+    pub fn extension<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.extensions
+            .get(&TypeId::of::<T>())
+            .and_then(|value| value.clone().downcast::<T>().ok())
+    }
+
+    /// Whether a value of type `T` is present.
+    pub fn has_extension<T: Any + Send + Sync>(&self) -> bool {
+        self.extensions.contains_key(&TypeId::of::<T>())
+    }
+
+    /// Removes and returns the value stored under `T`.
+    pub fn remove_extension<T: Any + Send + Sync>(&mut self) -> Option<Arc<T>> {
+        self.extensions
+            .remove(&TypeId::of::<T>())
+            .and_then(|value| value.downcast::<T>().ok())
+    }
 }
 
 /// Decodes `key=value&key=value` pairs; `+` becomes a space.
@@ -256,13 +311,46 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
+/// A chunked response body: byte chunks produced asynchronously, with an
+/// error chunk terminating the stream (the adapter translates the failure
+/// into its transport's error form).
+pub type BodyStream =
+    std::pin::Pin<Box<dyn futures_core::Stream<Item = SpringResult<Vec<u8>>> + Send + 'static>>;
+
 /// An outgoing response. Adapters map `status`/headers/body onto their own
-/// response types verbatim.
-#[derive(Debug, Clone)]
+/// response types verbatim. Buffered bodies carry `body`; streaming bodies
+/// (SSE, large payloads) carry `stream` instead and are only produced by
+/// async handlers — the buffered `body` of a streaming response is empty.
 pub struct Response {
     pub status: u16,
     headers: HeaderMap,
     body: Vec<u8>,
+    stream: Option<BodyStream>,
+}
+
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .field("body", &self.body)
+            .field("streaming", &self.stream.is_some())
+            .finish()
+    }
+}
+
+impl Clone for Response {
+    /// Buffered fields are copied. A streaming body cannot be duplicated:
+    /// the clone keeps an empty buffered body, so cloning streaming
+    /// responses is a bug — pass them along by value instead.
+    fn clone(&self) -> Self {
+        Self {
+            status: self.status,
+            headers: self.headers.clone(),
+            body: self.body.clone(),
+            stream: None,
+        }
+    }
 }
 
 impl Response {
@@ -271,7 +359,25 @@ impl Response {
             status,
             headers: HeaderMap::new(),
             body: Vec::new(),
+            stream: None,
         }
+    }
+
+    /// A streaming response: `stream` chunks are written to the wire as they
+    /// are produced, without buffering the whole body. Async handlers only —
+    /// the chunks are awaited on the adapter's event loop.
+    pub fn stream(status: u16, stream: BodyStream) -> Self {
+        Self {
+            status,
+            headers: HeaderMap::new(),
+            body: Vec::new(),
+            stream: Some(stream),
+        }
+    }
+
+    /// Whether this response streams its body chunk by chunk.
+    pub fn is_streaming(&self) -> bool {
+        self.stream.is_some()
     }
 
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
@@ -298,6 +404,16 @@ impl Response {
 
     pub fn body_bytes(&self) -> &[u8] {
         &self.body
+    }
+
+    /// The streaming body, if this response streams.
+    pub fn stream_mut(&mut self) -> Option<&mut BodyStream> {
+        self.stream.as_mut()
+    }
+
+    /// Takes the streaming body out, leaving an empty buffered response.
+    pub fn take_stream(&mut self) -> Option<BodyStream> {
+        self.stream.take()
     }
 
     pub fn body_string(&self) -> String {
@@ -400,11 +516,86 @@ mod tests {
         assert_eq!(value.get("name").map(String::as_str), Some("alice"));
     }
 
+    #[derive(Debug, Clone, PartialEq)]
+    struct CurrentUser {
+        name: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct TraceId(String);
+
+    #[test]
+    fn extensions_are_typed_and_shareable() {
+        let request = Request::new(HttpMethod::Get, "/me").with_extension(CurrentUser {
+            name: "alice".to_string(),
+        });
+        assert!(request.has_extension::<CurrentUser>());
+        assert!(!request.has_extension::<TraceId>());
+
+        let user = request.extension::<CurrentUser>().unwrap();
+        assert_eq!(user.name, "alice");
+
+        // Cloning shares the extension values.
+        let cloned = request.clone();
+        assert_eq!(cloned.extension::<CurrentUser>().unwrap().name, "alice");
+
+        // A different type neither clashes nor accidentally downcasts.
+        let mut other = request.clone();
+        other.set_extension(TraceId("abc".to_string()));
+        assert_eq!(other.extension::<TraceId>().unwrap().0, "abc");
+        assert!(other.extension::<CurrentUser>().is_some());
+
+        // Removal is typed as well.
+        let removed = other.remove_extension::<TraceId>().unwrap();
+        assert_eq!(removed.0, "abc");
+        assert!(!other.has_extension::<TraceId>());
+        assert!(other.remove_extension::<TraceId>().is_none());
+    }
+
     #[test]
     fn response_error_payload() {
         let response = Response::error(422, "boom");
         assert_eq!(response.status, 422);
         assert_eq!(response.header("content-type"), Some("application/json"));
         assert!(response.body_string().contains("boom"));
+    }
+
+    #[test]
+    fn streaming_responses_carry_chunks_and_clone_empty() {
+        use futures_core::Stream;
+        use std::collections::VecDeque;
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        /// Emits queued chunks immediately, then ends.
+        struct Queued(VecDeque<SpringResult<Vec<u8>>>);
+
+        impl Stream for Queued {
+            type Item = SpringResult<Vec<u8>>;
+            fn poll_next(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Option<Self::Item>> {
+                match self.0.pop_front() {
+                    Some(chunk) => Poll::Ready(Some(chunk)),
+                    None => Poll::Ready(None),
+                }
+            }
+        }
+
+        let stream = Queued(VecDeque::from(vec![Ok(b"a".to_vec()), Ok(b"b".to_vec())]));
+        let mut response = Response::stream(200, Box::pin(stream));
+        assert!(response.is_streaming());
+        assert!(response.stream_mut().is_some());
+        // Buffered accessors see nothing for a streaming body.
+        assert!(response.body_bytes().is_empty());
+
+        // Cloning drops the (non-duplicable) stream, keeping the metadata.
+        let cloned = response.clone();
+        assert!(!cloned.is_streaming());
+        assert_eq!(cloned.status, 200);
+        let taken = response.take_stream();
+        assert!(taken.is_some());
+        assert!(!response.is_streaming());
     }
 }

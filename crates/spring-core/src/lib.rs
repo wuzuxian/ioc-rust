@@ -13,6 +13,7 @@ mod container;
 pub mod dashboard;
 pub mod error;
 pub mod event;
+pub mod lazy;
 pub mod lifecycle;
 pub mod testing;
 
@@ -28,6 +29,7 @@ pub use container::Container;
 pub use dashboard::{DashboardHandle, DashboardOptions, DashboardServer};
 pub use error::{SpringError, SpringResult};
 pub use event::{BeanEvent, EventBus};
+pub use lazy::{Lazy, LazyFill, PendingSlot};
 pub use lifecycle::{
     builtin_definitions, AppContext, AsyncRunner, AsyncRunnerAdapter, AsyncServer,
     AsyncServerAdapter, ReadySignal, Runner, Server,
@@ -47,6 +49,7 @@ pub mod prelude {
     pub use crate::container::Container;
     pub use crate::dashboard::DashboardOptions;
     pub use crate::error::{SpringError, SpringResult};
+    pub use crate::lazy::{Lazy, PendingSlot};
     pub use crate::lifecycle::{
         AppContext, AsyncRunner, AsyncRunnerAdapter, AsyncServer, AsyncServerAdapter, ReadySignal,
         Runner, Server,

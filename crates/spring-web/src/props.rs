@@ -4,6 +4,8 @@
 //! `spring.http.server.enabled` (kebab-case under the shared `spring.`
 //! prefix).
 
+use std::time::Duration;
+
 use serde::Deserialize;
 use spring::config::Config;
 use spring::SpringResult;
@@ -17,6 +19,11 @@ pub struct HttpServerProperties {
     pub addr: String,
     /// Whether the server should start at all.
     pub enabled: bool,
+    /// Graceful-drain budget in milliseconds: after the stop signal,
+    /// in-flight requests have this long before the server is force-closed.
+    /// `None` drains without a limit (the application-level
+    /// `drain_timeout` still applies).
+    pub drain_timeout_ms: Option<u64>,
 }
 
 impl Default for HttpServerProperties {
@@ -24,6 +31,7 @@ impl Default for HttpServerProperties {
         Self {
             addr: ":9090".to_string(),
             enabled: true,
+            drain_timeout_ms: None,
         }
     }
 }
@@ -36,12 +44,21 @@ impl HttpServerProperties {
         }
     }
 
+    /// The drain budget as a [`Duration`], if configured.
+    pub fn drain_timeout(&self) -> Option<Duration> {
+        self.drain_timeout_ms.map(Duration::from_millis)
+    }
+
     /// Reads `spring.http.server.*` from the layered configuration with
     /// defaults applied for absent keys.
     pub fn bind(config: &Config) -> SpringResult<Self> {
         Ok(Self {
             addr: config.get_or("spring.http.server.addr", Self::default().addr)?,
             enabled: config.get_or("spring.http.server.enabled", Self::default().enabled)?,
+            drain_timeout_ms: config
+                .get_optional::<u64>("spring.http.server.drain-timeout-ms")
+                .ok()
+                .flatten(),
         })
     }
 }

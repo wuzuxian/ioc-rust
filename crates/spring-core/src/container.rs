@@ -27,6 +27,10 @@ pub struct Container {
     events: EventBus,
     context: AppContext,
     creation_timeout: Duration,
+    /// Deferred fill steps registered by generated factories for
+    /// `Lazy<T>` injection points; drained at the end of `refresh`, once
+    /// every bean exists (the wiring phase that breaks lazy cycles).
+    lazy_fills: Mutex<Vec<crate::lazy::LazyFill>>,
 }
 
 impl Container {
@@ -118,6 +122,7 @@ impl Container {
             events: EventBus::new(4_000),
             context: AppContext::new(),
             creation_timeout: Duration::from_secs(30),
+            lazy_fills: Mutex::new(Vec::new()),
         };
 
         for definition in &container.definitions {
@@ -157,6 +162,14 @@ impl Container {
     pub fn with_creation_timeout(mut self, timeout: Duration) -> Self {
         self.creation_timeout = timeout;
         self
+    }
+
+    /// Registers a fill step to run at the end of `refresh`. Generated
+    /// factories use this to resolve `Lazy<T>` targets after every bean
+    /// exists; calling it outside the refresh phase leaves the step queued
+    /// (and the slot unfilled), so lazy injection is singleton-only.
+    pub fn defer_fill(&self, fill: crate::lazy::LazyFill) {
+        lock(&self.lazy_fills).push(fill);
     }
 
     pub fn config(&self) -> &Config {
@@ -213,6 +226,22 @@ impl Container {
                     );
                     return Err(error);
                 }
+            }
+        }
+        // The wiring phase: every bean exists now, so `Lazy<T>` slots can
+        // resolve their targets without tripping runtime cycles.
+        let fills: Vec<crate::lazy::LazyFill> = {
+            let mut pending = lock(&self.lazy_fills);
+            std::mem::take(&mut *pending)
+        };
+        for fill in fills {
+            if let Err(error) = fill(self) {
+                self.events.emit(
+                    "startup_failed",
+                    None,
+                    format!("lazy wiring failed: {error}"),
+                );
+                return Err(error);
             }
         }
         self.events.emit(

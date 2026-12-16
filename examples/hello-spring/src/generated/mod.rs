@@ -370,12 +370,111 @@ fn __spring_factory_16(
 fn __spring_factory_17(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::LazyKnight {
+        peer: {
+            let (__spring_lazy, __spring_pending): (
+                ::spring::Lazy<dyn crate::beans::RoundTable>,
+                ::spring::lazy::PendingSlot<dyn crate::beans::RoundTable>,
+            ) = ::spring::lazy::pending();
+            let __spring_slot = __spring_pending;
+            ctx.defer_fill(Box::new(
+                move |__spring_ctx: &::spring::Container| -> ::spring::SpringResult<()> {
+                    let __spring_dependency: std::sync::Arc<crate::beans::LazySquire> =
+                        __spring_ctx.require("lazySquire")?;
+                    let __spring_dependency: std::sync::Arc<dyn crate::beans::RoundTable> =
+                        __spring_dependency;
+                    __spring_slot.fill(__spring_dependency);
+                    Ok(())
+                },
+            ));
+            __spring_lazy
+        },
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_18(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::LazySquire {
+        peer: {
+            let (__spring_lazy, __spring_pending): (
+                ::spring::Lazy<dyn crate::beans::RoundTable>,
+                ::spring::lazy::PendingSlot<dyn crate::beans::RoundTable>,
+            ) = ::spring::lazy::pending();
+            let __spring_slot = __spring_pending;
+            ctx.defer_fill(Box::new(
+                move |__spring_ctx: &::spring::Container| -> ::spring::SpringResult<()> {
+                    let __spring_dependency: std::sync::Arc<crate::beans::LazyKnight> =
+                        __spring_ctx.require("lazyKnight")?;
+                    let __spring_dependency: std::sync::Arc<dyn crate::beans::RoundTable> =
+                        __spring_dependency;
+                    __spring_slot.fill(__spring_dependency);
+                    Ok(())
+                },
+            ));
+            __spring_lazy
+        },
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_19(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::LazyWiringCheck {
+        knight: {
+            let (__spring_lazy, __spring_pending): (
+                ::spring::Lazy<dyn crate::beans::RoundTable>,
+                ::spring::lazy::PendingSlot<dyn crate::beans::RoundTable>,
+            ) = ::spring::lazy::pending();
+            let __spring_slot = __spring_pending;
+            ctx.defer_fill(Box::new(
+                move |__spring_ctx: &::spring::Container| -> ::spring::SpringResult<()> {
+                    let __spring_dependency: std::sync::Arc<crate::beans::LazyKnight> =
+                        __spring_ctx.require("lazyKnight")?;
+                    let __spring_dependency: std::sync::Arc<dyn crate::beans::RoundTable> =
+                        __spring_dependency;
+                    __spring_slot.fill(__spring_dependency);
+                    Ok(())
+                },
+            ));
+            __spring_lazy
+        },
+        squire: {
+            let (__spring_lazy, __spring_pending): (
+                ::spring::Lazy<dyn crate::beans::RoundTable>,
+                ::spring::lazy::PendingSlot<dyn crate::beans::RoundTable>,
+            ) = ::spring::lazy::pending();
+            let __spring_slot = __spring_pending;
+            ctx.defer_fill(Box::new(
+                move |__spring_ctx: &::spring::Container| -> ::spring::SpringResult<()> {
+                    let __spring_dependency: std::sync::Arc<crate::beans::LazySquire> =
+                        __spring_ctx.require("lazySquire")?;
+                    let __spring_dependency: std::sync::Arc<dyn crate::beans::RoundTable> =
+                        __spring_dependency;
+                    __spring_slot.fill(__spring_dependency);
+                    Ok(())
+                },
+            ));
+            __spring_lazy
+        },
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_20(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let __spring_parent: std::sync::Arc<crate::beans::InfraConfig> = ctx.require("infraConfig")?;
     let __spring_bean = __spring_parent.connection_pool();
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> = __spring_bean;
     Ok(__spring_instance)
 }
-fn __spring_factory_18(
+fn __spring_factory_21(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let __spring_parent: std::sync::Arc<crate::beans::InfraConfig> = ctx.require("infraConfig")?;
@@ -420,6 +519,15 @@ fn __spring_server_7(
         .downcast::<crate::beans::Heartbeat>()
         .ok()
         .map(|bean| bean as std::sync::Arc<dyn ::spring::Server>)
+}
+fn __spring_runner_19(
+    instance: &::spring::BeanInstance,
+) -> Option<std::sync::Arc<dyn ::spring::Runner>> {
+    instance
+        .clone()
+        .downcast::<crate::beans::LazyWiringCheck>()
+        .ok()
+        .map(|bean| bean as std::sync::Arc<dyn ::spring::Runner>)
 }
 fn __spring_definition_0() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("greetingService")
@@ -674,6 +782,46 @@ fn __spring_definition_16() -> ::spring::BeanDefinition {
     builder.factory(__spring_factory_16).build()
 }
 fn __spring_definition_17() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("lazyKnight")
+        .type_name("LazyKnight")
+        .effective_type_name("LazyKnight")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(17i32)
+        .type_id(std::any::TypeId::of::<crate::beans::LazyKnight>())
+        .source("src/beans.rs", 309u32);
+    builder.factory(__spring_factory_17).build()
+}
+fn __spring_definition_18() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("lazySquire")
+        .type_name("LazySquire")
+        .effective_type_name("LazySquire")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(18i32)
+        .type_id(std::any::TypeId::of::<crate::beans::LazySquire>())
+        .source("src/beans.rs", 323u32);
+    builder.factory(__spring_factory_18).build()
+}
+fn __spring_definition_19() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("lazyWiringCheck")
+        .type_name("LazyWiringCheck")
+        .effective_type_name("LazyWiringCheck")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(19i32)
+        .type_id(std::any::TypeId::of::<crate::beans::LazyWiringCheck>())
+        .source("src/beans.rs", 339u32);
+    let builder = builder.runner(__spring_runner_19);
+    builder.factory(__spring_factory_19).build()
+}
+fn __spring_definition_20() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("connectionPool")
         .type_name("ConnectionPool")
         .effective_type_name("ConnectionPool")
@@ -681,13 +829,13 @@ fn __spring_definition_17() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(true)
-        .order(17i32)
+        .order(20i32)
         .type_id(std::any::TypeId::of::<crate::beans::ConnectionPool>())
         .source("src/beans.rs", 259u32);
     let builder = builder.dependencies(["infraConfig"]);
-    builder.factory(__spring_factory_17).build()
+    builder.factory(__spring_factory_20).build()
 }
-fn __spring_definition_18() -> ::spring::BeanDefinition {
+fn __spring_definition_21() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("auditSink")
         .type_name("AuditSink")
         .effective_type_name("AuditSink")
@@ -695,15 +843,15 @@ fn __spring_definition_18() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(18i32)
+        .order(21i32)
         .type_id(std::any::TypeId::of::<crate::beans::AuditSink>())
         .source("src/beans.rs", 266u32);
     let builder = builder.dependencies(["infraConfig"]);
-    builder.factory(__spring_factory_18).build()
+    builder.factory(__spring_factory_21).build()
 }
 #[doc = r" Generated bean definitions. Register with `SpringApplication`."]
 pub fn definitions() -> Vec<::spring::BeanDefinition> {
-    let mut definitions = Vec::with_capacity(19usize);
+    let mut definitions = Vec::with_capacity(22usize);
     definitions.extend(::greeting_lib::generated::definitions());
     definitions.push(__spring_definition_0());
     definitions.push(__spring_definition_1());
@@ -724,6 +872,9 @@ pub fn definitions() -> Vec<::spring::BeanDefinition> {
     definitions.push(__spring_definition_16());
     definitions.push(__spring_definition_17());
     definitions.push(__spring_definition_18());
+    definitions.push(__spring_definition_19());
+    definitions.push(__spring_definition_20());
+    definitions.push(__spring_definition_21());
     definitions
 }
 pub fn get_greeting_service(
@@ -810,6 +961,21 @@ pub fn get_prod_guard(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::ProdGuard>> {
     ctx.require::<crate::beans::ProdGuard>("prodGuard")
+}
+pub fn get_lazy_knight(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::LazyKnight>> {
+    ctx.require::<crate::beans::LazyKnight>("lazyKnight")
+}
+pub fn get_lazy_squire(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::LazySquire>> {
+    ctx.require::<crate::beans::LazySquire>("lazySquire")
+}
+pub fn get_lazy_wiring_check(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::LazyWiringCheck>> {
+    ctx.require::<crate::beans::LazyWiringCheck>("lazyWiringCheck")
 }
 pub fn get_connection_pool(
     ctx: &::spring::Container,

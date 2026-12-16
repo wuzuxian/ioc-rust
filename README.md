@@ -19,7 +19,8 @@
   - 字段注入、构造器注入、按类型/按 Bean 名限定注入
   - `Option<Arc<T>>` 可选依赖
   - 集合注入：`Vec<Arc<T>>` / `HashMap<String, Arc<T>>`，支持 `auth,*,c?` 排序与过滤
-  - `#[bean]` 工厂方法：配置类导出第三方类型或子 Bean，自动生成定义与访问器
+  - `#[bean]` 工厂方法：配置类导出第三方类型或子 Bean，自动生成定义与访问器；支持返回 lifecycle trait object（`Arc<dyn AsyncServer>` 等，自动包适配器）
+  - `spring::Lazy<T>` 延迟注入：两段式装配（refresh 末尾统一填槽），环上全为 lazy 边时合法打破构造循环
   - 条件装配：`#[conditional(...)]` 支持配置项、Bean 存在性、profile 及 `any` / `all` / `not` 组合
   - 构造器参数可绑定配置：`#[autowired(value(host = "redis.host", default = "localhost"))]`
   - 线程安全的单例创建、并发等待、循环依赖静态与运行时检测
@@ -27,7 +28,10 @@
 - **应用启停**
   - 显式阶段：加载配置 → 创建 Bean → 执行 `Runner` → 并行启动 `Server`（Ready 屏障）
   - 可注入的根上下文 `Arc<AppContext>`，关闭时取消并唤醒等待者
-  - 优雅关闭：取消上下文 → 停止 Server → 等待线程退出 → 逆序销毁 Bean
+  - 优雅关闭：取消上下文 → 停止 Server → 逐 Server drain 预算（`drain_timeout()`，超时放弃并记事件）→ 等待线程退出 → 逆序销毁 Bean
+- **可选日志（tracing feature）**
+  - `logging_from_env()`：容器初始化之前安装 `RUST_LOG` 驱动的 subscriber
+  - EventBus 事件全部镜像到 `tracing`（失败类事件 warn/error）
   - `run()` 阻塞到退出信号，`run_async()` / `start()` 交还控制权
 - **AOP**
   - `before` / `after_returning` / `after_throwing` / `after` / `around`
@@ -405,7 +409,7 @@ src/**/*.rs
 CLI 会检查：
 
 - 重复 Bean 名、私有注入字段、未知依赖、歧义候选、自注入
-- 循环依赖（生成期直接报错）
+- 循环依赖（生成期直接报错；环上每条边都是 `Lazy<T>` 时放行，运行期填充）
 - AOP 方法是否返回 `SpringResult<T>`、trait 是否可代理、通知签名是否匹配
 - 未匹配任何本地 trait 方法的 pointcut（警告）
 - 用到的配置项会记录到 Bean 元数据，Dashboard 可直接查看
@@ -552,13 +556,96 @@ async fn main() -> SpringResult<()> {
 
 异步 Bean 工厂、Runner、Server 与 async handler 共享同一个 runtime（内置的或 `.runtime(handle)` 指定的），因此跨 Bean 传递的 tokio IO 资源（连接池等）不会跨 runtime 使用。
 
+### 异步中间件与流式响应
+
+- `AsyncMiddleware`（`#[async_trait]`）：`async fn process(&self, request: Request, next: AsyncNext) -> SpringResult<Response>`。路由注解 `middleware = "a,b"` 按 Bean 实现的 trait（`Middleware` = 同步层，`AsyncMiddleware` = 异步层）自动分派；async handler + 全异步中间件链在事件循环上原生 await，零 `spawn_blocking`。混合链回退到阻塞池执行。
+- 流式响应：`Response::stream(status, stream)`（`BodyStream = Pin<Box<dyn Stream<Item = SpringResult<Vec<u8>>> + Send>>`）仅 async 路由支持，适配器直通 `Body::from_stream`（SSE/大文件不缓冲）。客户端断开时生产者随 `send` 失败自然停止。
+- 错误映射：实现 `spring_web::ErrorEncoder` 并以 `Option<Arc<dyn ErrorEncoder>>` 注入 server starter，`encode(&SpringError) -> Response` 决定 handler 失败的状态码与载荷；缺省仍为 500 JSON。
+- 请求上下文：中间件用 `request.set_extension(T)` 安装请求级数据，handler 用 `request.extension::<T>()` 读取，路由签名不变。
+
+### 用 `#[tokio::test]` 验证异步 Bean
+
+`TestContext::builder()` 支持注册 async runner/server（内部走与启动期相同的适配器），无需手工构造 `BeanDefinition`：
+
+```rust,ignore
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn warmup_runs() -> SpringResult<()> {
+    struct Warmup { done: Arc<AtomicBool> }
+
+    #[async_trait]
+    impl AsyncRunner for Warmup {
+        async fn run(&self, _ctx: &AppContext) -> SpringResult<()> {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            self.done.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let done = Arc::new(AtomicBool::new(false));
+    let ctx = TestContext::builder()
+        .config_toml("")?
+        .async_runner("warmup", Arc::new(Warmup { done: done.clone() }))
+        .build()?;
+    ctx.refresh()?;
+    ctx.run_runners()?;
+    assert!(done.load(Ordering::SeqCst));
+    ctx.close();
+    Ok(())
+}
+```
+
+`run_runners()` 需要 multi-thread flavor（适配器以 `block_on` 桥接，会 park 当前 worker）；`#[tokio::main]` 默认满足。`async_server`/`server`/`runner` 同样可用于注册定义后交给 `SpringApplication` 启动。
+
 ### 语义边界
 
 - **单一 runtime 原则**：`async_rt::block_on` 在 async 上下文内（如 `#[tokio::main]` 里调用 `start()`）通过 `block_in_place` park 当前 worker，要求 multi-thread flavor（`#[tokio::main]` 默认即是）；current_thread flavor 应用请把 `start()` 放进 `spawn_blocking` 或使用 `run()`。
-- **同步中间件 + async handler** 的路由：sync 中间件的 `next` 需要同步拿到响应，适配器将整条路由放进 `spawn_blocking` 并桥接 async tail（语义正确，多一次线程切换）。纯 async 路由（无 middleware）原生 await。
+- **同步中间件 + async handler** 的路由：sync 中间件的 `next` 需要同步拿到响应，整条路由回退到阻塞池执行并桥接 async 层（语义正确，多一次线程切换）。async handler + 纯 async 中间件链（或无 middleware）在事件循环上原生 await。
 - **AOP 仍为同步**：通知方法不支持 `async`（`E0030`），含 async 方法的 trait 无法被代理（`W0004`），代理 Bean 也不参与生命周期 trait。
 
 ---
+
+## 延迟注入（Lazy<T>）
+
+构造循环无法用普通注入表达（生成期 `E0230`）。把环上每一条边改成 `spring::Lazy<T>`（`T` 是被指类型，如 `dyn Repo` 或 `Peer`）即可合法成环：生成的工厂先给容器登记一个"填充步骤"，等 refresh 创建完全部 Bean 后统一解析并填槽。
+
+```rust,ignore
+pub trait RoundTable: Send + Sync { fn name_of(&self) -> &'static str; }
+
+#[service]
+pub struct LazyKnight {
+    #[inject(bean = "lazySquire")]
+    pub(crate) peer: spring::Lazy<dyn RoundTable>,   // 注意：直接写被指类型，不是 Arc<...>
+}
+
+impl RoundTable for LazyKnight {
+    fn name_of(&self) -> &'static str { "knight" }
+}
+
+#[service]
+pub struct LazySquire {
+    #[inject(bean = "lazyKnight")]
+    pub(crate) peer: spring::Lazy<dyn RoundTable>,
+}
+```
+
+- `peer.get() -> Option<&Arc<dyn RoundTable>>`：装配完成后恒为 `Some`；`#[post_construct]` 阶段仍为 `None`（填充在所有 Bean 创建完之后）。
+- Runner/Server/请求处理阶段访问槽位一定已填充；`expect_get(owner)` 在未填充时报 `BeanState` 错。
+- lazy 边不进入创建顺序图（`dependencies`），Dashboard 装配报告仍记录目标 Bean。
+- 仅单例 Bean 支持（prototype 报 `E0215`）；不支持 `Option`/集合的 lazy 组合。
+- 填充用 `OnceLock`，同步完成、永不阻塞，async 代码可跨 `.await` 读取。
+
+## 可选日志（tracing）
+
+依赖 `spring = { features = ["tracing"] }`（透传 `spring-core/tracing`），未启用时零额外依赖、行为不变：
+
+```rust,ignore
+let mut app = SpringApplication::builder()
+    .logging_from_env()          // 在 banner/配置/容器之前安装 subscriber
+    ...
+```
+
+- `RUST_LOG=info`（默认 `info`）驱动过滤；应用自装的 subscriber 优先，`try_init` 不会覆盖。
+- EventBus 的每个事件（注册、创建、runner、server、关停）同时镜像到 `tracing`，字段带 `kind` / `bean` / `duration_ms`；`*_failed` 记 warn/error，`shutdown_timeout` 记 warn。
 
 ## Web 控制台
 

@@ -9,3 +9,7 @@ description = "Spring-style application framework for Rust: IoC, AOP, configurat
 [dependencies]
 spring-core = { path = "../spring-core" }
 spring-macros = { path = "../spring-macros" }
+
+[features]
+# Pass-through to `spring-core/tracing`; see that crate's docs.
+tracing = ["spring-core/tracing"]

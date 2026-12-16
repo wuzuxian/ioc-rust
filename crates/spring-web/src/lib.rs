@@ -48,20 +48,25 @@ pub mod middleware;
 pub mod props;
 pub mod route;
 
+pub mod encoder;
+
+pub use encoder::{default_error_response, ErrorEncoder};
 pub use handler::{async_handler_fn, handler_fn, AsyncHandler, FnAsyncHandler, FnHandler, Handler};
 pub use http::{percent_decode, HeaderMap, HttpMethod};
-pub use http::{Request, Response};
-pub use middleware::Middleware;
+pub use http::{BodyStream, Request, Response};
+pub use middleware::{chain_async, AsyncMiddleware, AsyncNext, Middleware};
 pub use props::HttpServerProperties;
 pub use route::{
-    path_param_names, validate_path, RouteDef, RouteHandler, RouteTable, RouteTableBuilder,
+    path_param_names, validate_path, MiddlewareLayer, RouteDef, RouteHandler, RouteTable,
+    RouteTableBuilder,
 };
 
 /// Generated-code-friendly prelude.
 pub mod prelude {
+    pub use crate::encoder::{default_error_response, ErrorEncoder};
     pub use crate::handler::{async_handler_fn, handler_fn, AsyncHandler, Handler};
     pub use crate::http::{HttpMethod, Request, Response};
-    pub use crate::middleware::Middleware;
+    pub use crate::middleware::{AsyncMiddleware, AsyncNext, Middleware};
     pub use crate::props::HttpServerProperties;
     pub use crate::route::{RouteDef, RouteHandler, RouteTable};
     pub use spring::prelude::*;

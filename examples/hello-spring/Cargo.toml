@@ -6,6 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-spring = { path = "../../crates/spring" }
+spring = { path = "../../crates/spring", features = ["tracing"] }
 greeting-lib = { path = "../greeting-lib" }
 serde = { workspace = true }

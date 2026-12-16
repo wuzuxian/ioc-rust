@@ -13,7 +13,10 @@ use axum::Router;
 use spring::async_rt;
 use spring::lifecycle::{AppContext, ReadySignal, Server};
 use spring::{SpringError, SpringResult};
-use spring_web::{percent_decode, HttpMethod, Request, Response, RouteDef, RouteTable};
+use spring_web::{
+    default_error_response, percent_decode, ErrorEncoder, HttpMethod, Request, Response, RouteDef,
+    RouteTable,
+};
 
 /// Maximum accepted request body (16 MiB), matching typical JSON payloads.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -31,9 +34,13 @@ const STOP_POLL: Duration = Duration::from_millis(200);
 /// event loop, sync routes run on the blocking pool.
 pub struct AxumWebServer {
     routes: Arc<RouteTable>,
+    /// Optional application-provided error mapping; `None` keeps the default
+    /// 500 JSON encoding for handler failures.
+    error_encoder: Option<Arc<dyn ErrorEncoder>>,
     listener: Mutex<Option<std::net::TcpListener>>,
     addr: SocketAddr,
     shutdown: Arc<AtomicBool>,
+    drain_timeout: Option<Duration>,
 }
 
 impl AxumWebServer {
@@ -60,10 +67,29 @@ impl AxumWebServer {
         })?;
         Ok(Self {
             routes,
+            error_encoder: None,
             listener: Mutex::new(Some(listener)),
             addr,
             shutdown: Arc::new(AtomicBool::new(false)),
+            drain_timeout: None,
         })
+    }
+
+    /// Installs the application's [`ErrorEncoder`] so handler failures map
+    /// onto application-specific statuses and payloads. Without one the
+    /// default 500 JSON encoding applies.
+    pub fn with_error_encoder(mut self, encoder: Option<Arc<dyn ErrorEncoder>>) -> Self {
+        self.error_encoder = encoder;
+        self
+    }
+
+    /// Bounds the graceful drain: after the stop signal, in-flight requests
+    /// have this long before the server is force-closed, so one stuck
+    /// connection cannot hold up the whole shutdown. Without it, drain waits
+    /// unboundedly (or until the application-level drain budget cuts in).
+    pub fn with_drain_timeout(mut self, timeout: Duration) -> Self {
+        self.drain_timeout = Some(timeout);
+        self
     }
 
     /// `http://host:port` of the bound listener, with unspecified hosts
@@ -98,6 +124,10 @@ impl Server for AxumWebServer {
         "web"
     }
 
+    fn drain_timeout(&self) -> Option<Duration> {
+        self.drain_timeout
+    }
+
     fn run(&self, ctx: AppContext, ready: ReadySignal) -> SpringResult<()> {
         let listener = self.take_listener()?;
         // The listener is already bound, so it is safe to report ready; the
@@ -121,9 +151,12 @@ impl Server for AxumWebServer {
             })
         })?;
 
-        let app = build_router(self.routes.clone());
+        let app = build_router(self.routes.clone(), self.error_encoder.clone());
         let shutdown = self.shutdown.clone();
         let cancelled_ctx = ctx.clone();
+        // Completes when graceful drain starts; a `watch` lets the serve
+        // loop start the drain budget countdown at the same moment.
+        let (drain_started, drain_watch) = tokio::sync::watch::channel(false);
         let shutdown_future = async move {
             tokio::select! {
                 _ = cancelled_ctx.cancelled_async() => {}
@@ -136,16 +169,35 @@ impl Server for AxumWebServer {
                     }
                 } => {}
             }
+            let _ = drain_started.send(true);
         };
 
         runtime.block_on(async move {
-            axum::serve(tokio_listener, app)
-                .with_graceful_shutdown(shutdown_future)
-                .await
-                .map_err(|error| SpringError::Server {
+            let serve = axum::serve(tokio_listener, app).with_graceful_shutdown(shutdown_future);
+            // Without a budget the drain is unbounded: graceful shutdown
+            // alone decides when in-flight requests are done. With one, the
+            // serve future is dropped once the budget elapses, closing the
+            // listener and any connections that refuse to finish.
+            let budget = self.drain_timeout;
+            let mut drain_watch = drain_watch;
+            tokio::select! {
+                result = serve => result.map_err(|error| SpringError::Server {
                     name: "web".to_string(),
                     message: format!("axum serve failed: {error}"),
-                })
+                }),
+                _ = async {
+                    if let Some(budget) = budget {
+                        while !*drain_watch.borrow_and_update() {
+                            if drain_watch.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                        tokio::time::sleep(budget).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => Ok(()),
+            }
         })
     }
 
@@ -157,7 +209,7 @@ impl Server for AxumWebServer {
 
 /// Translates the framework-neutral route table into an axum router. Routes
 /// sharing the same path template are merged into one `MethodRouter`.
-fn build_router(routes: Arc<RouteTable>) -> Router {
+fn build_router(routes: Arc<RouteTable>, error_encoder: Option<Arc<dyn ErrorEncoder>>) -> Router {
     let mut grouped: std::collections::HashMap<String, Vec<RouteDef>> =
         std::collections::HashMap::new();
     for route in routes.routes() {
@@ -169,50 +221,53 @@ fn build_router(routes: Arc<RouteTable>) -> Router {
 
     let mut router = Router::new();
     for (path, defs) in grouped {
+        let error_encoder_for_path = error_encoder.clone();
         let mut method_router = MethodRouter::new();
         for def in defs {
             let route = Arc::new(def);
+            // Cloned per definition: only one verb arm captures it.
+            let error_encoder = error_encoder_for_path.clone();
             method_router = match route.method {
                 HttpMethod::Get => {
                     method_router.get(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
-                        async move { serve_route(route, params, request).await }
+                        async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
                 HttpMethod::Post => {
                     method_router.post(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
-                        async move { serve_route(route, params, request).await }
+                        async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
                 HttpMethod::Put => {
                     method_router.put(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
-                        async move { serve_route(route, params, request).await }
+                        async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
                 HttpMethod::Delete => {
                     method_router.delete(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
-                        async move { serve_route(route, params, request).await }
+                        async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
                 HttpMethod::Patch => {
                     method_router.patch(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
-                        async move { serve_route(route, params, request).await }
+                        async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
                 HttpMethod::Head => {
                     method_router.head(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
-                        async move { serve_route(route, params, request).await }
+                        async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
                 HttpMethod::Options => {
                     method_router.options(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
-                        async move { serve_route(route, params, request).await }
+                        async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
             };
@@ -220,7 +275,7 @@ fn build_router(routes: Arc<RouteTable>) -> Router {
         router = router.route(&path, method_router);
     }
 
-    router = router.fallback(|| async { to_axum_response(&Response::error(404, "not found")) });
+    router = router.fallback(|| async { to_axum_response(Response::error(404, "not found")) });
     router
 }
 
@@ -229,6 +284,7 @@ fn build_router(routes: Arc<RouteTable>) -> Router {
 /// otherwise), and converts back.
 async fn serve_route(
     route: Arc<RouteDef>,
+    error_encoder: Option<Arc<dyn ErrorEncoder>>,
     params: RawPathParams,
     request: AxumRequest,
 ) -> AxumResponse {
@@ -250,30 +306,40 @@ async fn serve_route(
     let body = match axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await {
         Ok(bytes) => bytes.to_vec(),
         Err(error) => {
-            return to_axum_response(&Response::error(400, format!("cannot read body: {error}")))
+            return to_axum_response(Response::error(400, format!("cannot read body: {error}")))
         }
     };
     spring_request = spring_request.with_body(body);
 
+    let encode_error = |error: &spring::SpringError| match &error_encoder {
+        Some(encoder) => encoder.encode(error),
+        None => default_error_response(error),
+    };
     let response = if route.is_async_native() {
-        // Async handler, no middleware: await on this event loop.
+        // Async handler, only async middleware (or none): the whole chain is
+        // awaited natively on this event loop.
         match route.execute_async(spring_request).await {
             Ok(response) => response,
-            Err(error) => Response::from_error(&error),
+            Err(error) => encode_error(&error),
         }
     } else {
-        // Sync handler (or sync middleware chain): keep the event loop free.
+        // Sync handler or any sync middleware layer: the blocking chain (and
+        // its async bridges) runs on the blocking pool.
         let result = tokio::task::spawn_blocking(move || route.execute(spring_request)).await;
         match result {
             Ok(Ok(response)) => response,
-            Ok(Err(error)) => Response::from_error(&error),
+            Ok(Err(error)) => encode_error(&error),
             Err(join_error) => Response::error(500, format!("handler task failed: {join_error}")),
         }
     };
-    to_axum_response(&response)
+    to_axum_response(response)
 }
 
-fn to_axum_response(response: &Response) -> AxumResponse {
+/// Converts a neutral response onto the wire. Streaming bodies pass through
+/// untouched: chunks are written as the handler produces them, with no
+/// content length and no buffering. Takes the response by value so streaming
+/// bodies are moved, never dropped by a clone.
+fn to_axum_response(mut response: Response) -> AxumResponse {
     let status = axum::http::StatusCode::from_u16(response.status)
         .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
     let mut builder = AxumResponse::builder().status(status);
@@ -285,12 +351,15 @@ fn to_axum_response(response: &Response) -> AxumResponse {
             builder = builder.header(name, value);
         }
     }
-    builder
-        .body(axum::body::Body::from(response.body_bytes().to_vec()))
-        .unwrap_or_else(|_| {
-            AxumResponse::builder()
-                .status(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
-                .body(axum::body::Body::from(Vec::new()))
-                .expect("static fallback response is valid")
-        })
+    let body = if let Some(stream) = response.take_stream() {
+        axum::body::Body::from_stream(stream)
+    } else {
+        axum::body::Body::from(response.body_bytes().to_vec())
+    };
+    builder.body(body).unwrap_or_else(|_| {
+        AxumResponse::builder()
+            .status(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+            .body(axum::body::Body::from(Vec::new()))
+            .expect("static fallback response is valid")
+    })
 }

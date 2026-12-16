@@ -297,3 +297,64 @@ impl DevBanner {
 #[service]
 #[conditional(profile = "prod")]
 pub struct ProdGuard;
+
+/// Mutual peers referencing each other only through `spring::Lazy<T>` slots:
+/// a construction cycle the generator allows because every edge is lazy. The
+/// slots fill at the end of refresh, so the runner below sees both peers.
+pub trait RoundTable: Send + Sync {
+    fn name_of(&self) -> &'static str;
+}
+
+#[service]
+pub struct LazyKnight {
+    // Read by no-one; the field exists to model the mutual reference.
+    #[allow(dead_code)]
+    #[inject(bean = "lazySquire")]
+    pub(crate) peer: spring::Lazy<dyn RoundTable>,
+}
+
+impl RoundTable for LazyKnight {
+    fn name_of(&self) -> &'static str {
+        "knight"
+    }
+}
+
+#[service]
+pub struct LazySquire {
+    // Read by no-one; the field exists to model the mutual reference.
+    #[allow(dead_code)]
+    #[inject(bean = "lazyKnight")]
+    pub(crate) peer: spring::Lazy<dyn RoundTable>,
+}
+
+impl RoundTable for LazySquire {
+    fn name_of(&self) -> &'static str {
+        "squire"
+    }
+}
+
+/// Verifies the lazy wiring at startup: once every bean exists the fill
+/// phase resolves both slots, so the runner phase sees live peers.
+#[service]
+pub struct LazyWiringCheck {
+    #[inject(bean = "lazyKnight")]
+    pub(crate) knight: spring::Lazy<dyn RoundTable>,
+    #[inject(bean = "lazySquire")]
+    pub(crate) squire: spring::Lazy<dyn RoundTable>,
+}
+
+impl Runner for LazyWiringCheck {
+    fn run(&self, _ctx: &AppContext) -> SpringResult<()> {
+        let knight = self.knight.get().ok_or_else(|| SpringError::BeanState {
+            name: "lazyKnight".to_string(),
+            message: "lazy peer was not filled before the runner phase".to_string(),
+        })?;
+        let squire = self.squire.get().ok_or_else(|| SpringError::BeanState {
+            name: "lazySquire".to_string(),
+            message: "lazy peer was not filled before the runner phase".to_string(),
+        })?;
+        assert_eq!(knight.name_of(), "knight");
+        assert_eq!(squire.name_of(), "squire");
+        Ok(())
+    }
+}

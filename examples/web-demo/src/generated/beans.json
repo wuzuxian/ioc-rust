@@ -37,7 +37,7 @@
       "public": true,
       "role": "repository",
       "scope": "singleton",
-      "source": "src/beans.rs:75:12",
+      "source": "src/beans.rs:81:12",
       "struct_name": "SlowAsyncUserRepo",
       "traits": [
         {
@@ -64,15 +64,67 @@
       "public": true,
       "role": "controller",
       "scope": "singleton",
-      "source": "src/beans.rs:91:12",
+      "source": "src/beans.rs:97:12",
       "struct_name": "UserController",
       "traits": [],
       "type_path": "beans::UserController"
     },
     {
+      "accessor": "generated::get_auth_middleware",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::AuthMiddleware",
+      "lazy": false,
+      "name": "authMiddleware",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:212:12",
+      "struct_name": "AuthMiddleware",
+      "traits": [],
+      "type_path": "beans::AuthMiddleware"
+    },
+    {
+      "accessor": "generated::get_demo_error_encoder",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::DemoErrorEncoder",
+      "lazy": false,
+      "name": "demoErrorEncoder",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:242:12",
+      "struct_name": "DemoErrorEncoder",
+      "traits": [],
+      "type_path": "beans::DemoErrorEncoder"
+    },
+    {
+      "accessor": "generated::get_async_timing_middleware",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::AsyncTimingMiddleware",
+      "lazy": false,
+      "name": "asyncTimingMiddleware",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:274:12",
+      "struct_name": "AsyncTimingMiddleware",
+      "traits": [],
+      "type_path": "beans::AsyncTimingMiddleware"
+    },
+    {
       "accessor": "generated::get_web_config",
       "config_keys": [
-        "spring.http.server.addr"
+        "spring.http.server.addr",
+        "spring.http.server.drain-timeout-ms"
       ],
       "dependencies": [],
       "effective_path": "beans::WebConfig",
@@ -83,7 +135,7 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:165:19",
+      "source": "src/beans.rs:287:19",
       "struct_name": "WebConfig",
       "traits": [],
       "type_path": "beans::WebConfig"
@@ -100,7 +152,7 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:189:19",
+      "source": "src/beans.rs:318:19",
       "struct_name": "AsyncConfig",
       "traits": [],
       "type_path": "beans::AsyncConfig"
@@ -117,7 +169,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:206:12",
+      "source": "src/beans.rs:335:12",
       "struct_name": "WarmupTasks",
       "traits": [],
       "type_path": "beans::WarmupTasks"
@@ -127,6 +179,7 @@
       "config_keys": [],
       "dependencies": [
         "webRoutes",
+        "demoErrorEncoder",
         "webConfig"
       ],
       "effective_path": "spring_web_axum::AxumWebServer",
@@ -137,7 +190,7 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:179:19",
+      "source": "src/beans.rs:303:19",
       "struct_name": "AxumWebServer",
       "traits": [],
       "type_path": "spring_web_axum::AxumWebServer"
@@ -156,7 +209,7 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:195:25",
+      "source": "src/beans.rs:324:25",
       "struct_name": "RemoteClient",
       "traits": [],
       "type_path": "beans::RemoteClient"
@@ -165,7 +218,9 @@
       "accessor": "generated::get_web_routes",
       "config_keys": [],
       "dependencies": [
-        "userController"
+        "userController",
+        "asyncTimingMiddleware",
+        "authMiddleware"
       ],
       "effective_path": "spring_web::RouteTable",
       "lazy": false,
@@ -175,7 +230,7 @@
       "public": true,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:102:12",
+      "source": "src/beans.rs:108:12",
       "struct_name": "RouteTable",
       "traits": [],
       "type_path": "spring_web::RouteTable"

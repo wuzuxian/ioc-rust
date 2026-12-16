@@ -50,6 +50,8 @@ pub struct BeanSummary {
     pub role: String,
     pub scope: String,
     pub dependencies: Vec<String>,
+    /// Targets resolved through `spring::Lazy<T>` slots after refresh.
+    pub lazy_dependencies: Vec<String>,
     pub proxied: bool,
     pub source: String,
 }
@@ -146,6 +148,7 @@ pub fn generate(options: &GeneratorOptions) -> GenerationOutcome {
             }
             .to_string(),
             dependencies: bean.dependencies.clone(),
+            lazy_dependencies: bean.lazy_dependencies.clone(),
             proxied: bean.proxied,
             source: bean.source.location(),
         })

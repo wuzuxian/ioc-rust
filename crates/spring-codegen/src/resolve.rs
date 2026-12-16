@@ -120,10 +120,13 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
     }
 
     // Resolve middleware beans up front: each must exist (locally or as an
-    // exported library bean) and implement `spring_web::Middleware`.
+    // exported library bean) and implement `spring_web::Middleware` (sync) or
+    // `spring_web::AsyncMiddleware`. The implemented trait picks the chain
+    // layer the generated registration pushes into.
     struct MiddlewareRef {
         bean_name: String,
         effective_type: TokenStream,
+        is_async: bool,
     }
     let mut middleware_refs: HashMap<String, MiddlewareRef> = HashMap::new();
     let mut middleware_order: Vec<String> = Vec::new();
@@ -143,29 +146,26 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
         }
         None
     };
-    let implements_middleware = |name: &str| -> bool {
-        let local = model
-            .beans
-            .iter()
-            .find(|bean| bean.name == name)
-            .map(|bean| {
-                bean.traits
-                    .iter()
-                    .any(|trait_use| trait_use.name == "Middleware")
-            })
-            .unwrap_or(false);
-        local
-            || imports.packages.iter().any(|package| {
-                package
-                    .beans
-                    .iter()
-                    .filter(|bean| bean.name == name && bean.public)
-                    .any(|bean| {
-                        bean.traits
-                            .iter()
-                            .any(|trait_use| trait_use.name == "Middleware")
-                    })
-            })
+    // `None` when the bean implements neither middleware trait; a bean
+    // implementing both is treated as sync so the choice stays deterministic.
+    let middleware_kind = |name: &str| -> Option<bool> {
+        for bean in &model.beans {
+            if bean.name == name {
+                return middleware_kind_from_names(
+                    bean.traits.iter().map(|trait_use| trait_use.name.as_str()),
+                );
+            }
+        }
+        for package in &imports.packages {
+            for bean in &package.beans {
+                if bean.name == name && bean.public {
+                    return middleware_kind_from_names(
+                        bean.traits.iter().map(|trait_use| trait_use.name.as_str()),
+                    );
+                }
+            }
+        }
+        None
     };
     for controller in &controllers {
         for route in &controller.routes {
@@ -186,24 +186,25 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
                     );
                     continue;
                 };
-                if !implements_middleware(name) {
+                let Some(is_async) = middleware_kind(name) else {
                     diagnostics.push(
                         Diagnostic::error(
                             "E0434",
                             format!(
-                                "bean `{name}` is referenced as route middleware by `{}` on `{}` but does not implement `spring_web::Middleware`",
+                                "bean `{name}` is referenced as route middleware by `{}` on `{}` but implements neither `spring_web::Middleware` nor `spring_web::AsyncMiddleware`",
                                 route.path, controller.name
                             ),
                         )
                         .at(&route.source),
                     );
                     continue;
-                }
+                };
                 middleware_refs.insert(
                     name.clone(),
                     MiddlewareRef {
                         bean_name,
                         effective_type,
+                        is_async,
                     },
                 );
                 middleware_order.push(name.clone());
@@ -221,10 +222,17 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
         let effective_type = &middleware.effective_type;
         let bean_literal = LitStr::new(&middleware.bean_name, Span::call_site());
         let var = format_ident!("__spring_mw_{}", snake_case(middleware_name));
-        registrations.push(quote! {
-            let #var: std::sync::Arc<dyn ::spring_web::Middleware> =
-                ctx.require::<#effective_type>(#bean_literal)?;
-        });
+        if middleware.is_async {
+            registrations.push(quote! {
+                let #var: std::sync::Arc<dyn ::spring_web::AsyncMiddleware> =
+                    ctx.require::<#effective_type>(#bean_literal)?;
+            });
+        } else {
+            registrations.push(quote! {
+                let #var: std::sync::Arc<dyn ::spring_web::Middleware> =
+                    ctx.require::<#effective_type>(#bean_literal)?;
+            });
+        }
     }
     for controller in &controllers {
         let effective_type = effective_type_path(controller);
@@ -248,9 +256,16 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
             let mut with_middleware = Vec::new();
             for name in &route.middleware {
                 let var = format_ident!("__spring_mw_{}", snake_case(name));
-                with_middleware.push(quote! {
-                    .with_middleware(std::sync::Arc::clone(&#var))
-                });
+                let layer = if middleware_refs[name].is_async {
+                    quote! {
+                        .with_async_middleware(std::sync::Arc::clone(&#var))
+                    }
+                } else {
+                    quote! {
+                        .with_middleware(std::sync::Arc::clone(&#var))
+                    }
+                };
+                with_middleware.push(layer);
             }
             let registration = if route.is_async {
                 let verb = format_ident!("{verb}_async");
@@ -314,6 +329,7 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
         kind: StructKind::Named,
         type_path: syn::parse_str::<syn::Path>("::spring_web::RouteTable")
             .expect("static path parses"),
+        trait_object: None,
         role: crate::ast::Role::Component,
         scope: crate::ast::Scope::Singleton,
         lazy: false,
@@ -337,12 +353,28 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
             .map(|bean| bean.name.clone())
             .chain(middleware_order.clone())
             .collect(),
+        lazy_dependencies: Vec::new(),
         config_keys: Vec::new(),
         effective_type_name: "RouteTable".to_string(),
         proxied: false,
         advised_methods: Default::default(),
         proxy_advices: Vec::new(),
     });
+}
+
+/// Maps the middleware traits a bean implements onto its chain layer:
+/// `Some(false)` sync (`Middleware`), `Some(true)` async (`AsyncMiddleware`),
+/// `None` neither. A bean implementing both is treated as sync so the choice
+/// stays deterministic.
+fn middleware_kind_from_names<'a>(trait_names: impl Iterator<Item = &'a str>) -> Option<bool> {
+    let names: Vec<&str> = trait_names.collect();
+    let sync = names.contains(&"Middleware");
+    let is_async = names.contains(&"AsyncMiddleware");
+    match (sync, is_async) {
+        (true, _) => Some(false),
+        (false, true) => Some(true),
+        (false, false) => None,
+    }
 }
 
 fn validate_lifecycle_beans(model: &mut Model) {
@@ -471,7 +503,10 @@ fn framework_path(name: &str) -> Option<&'static str> {
         "RouteTable" => Some("::spring_web::RouteTable"),
         "RouteDef" => Some("::spring_web::RouteDef"),
         "HttpServerProperties" => Some("::spring_web::HttpServerProperties"),
+        "Lazy" => Some("::spring::Lazy"),
         "Middleware" => Some("::spring_web::Middleware"),
+        "AsyncMiddleware" => Some("::spring_web::AsyncMiddleware"),
+        "ErrorEncoder" => Some("::spring_web::ErrorEncoder"),
         _ => None,
     }
 }
@@ -849,6 +884,9 @@ fn resolve_dependencies(model: &mut Model, imports: &ImportedPackages) -> Vec<Wi
         for dependency in resolution.dependencies {
             push_unique(&mut bean.dependencies, dependency);
         }
+        for dependency in resolution.lazy_dependencies {
+            push_unique(&mut bean.lazy_dependencies, dependency);
+        }
         for key in resolution.config_keys {
             push_unique(&mut bean.config_keys, key);
         }
@@ -861,6 +899,10 @@ struct Target {
     name: String,
     struct_name: String,
     effective_path: TokenStream,
+    /// Set when the instance is stored behind a sized
+    /// `Arc<Arc<dyn Trait>>` wrapper (`#[bean]` lifecycle trait objects);
+    /// injections downcast to the wrapper and unwrap the payload.
+    trait_object: Option<syn::Type>,
     proxied: bool,
     primary: bool,
     traits: Vec<TargetTrait>,
@@ -886,6 +928,7 @@ fn build_targets(
             name: bean.name.clone(),
             struct_name: bean.struct_name.clone(),
             effective_path: effective_type_path(bean),
+            trait_object: bean.trait_object.clone(),
             proxied: bean.proxied,
             primary: bean.primary,
             traits: bean
@@ -924,6 +967,7 @@ fn build_targets(
                 name: bean.name.clone(),
                 struct_name: bean.struct_name.clone(),
                 effective_path: quote!(#path),
+                trait_object: None,
                 proxied: bean.proxied,
                 primary: bean.primary,
                 traits: bean
@@ -945,6 +989,7 @@ fn build_targets(
 struct Resolution {
     construction: Construction,
     dependencies: Vec<String>,
+    lazy_dependencies: Vec<String>,
     config_keys: Vec<String>,
 }
 
@@ -986,6 +1031,7 @@ impl<'a> DependencyResolver<'a> {
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Resolution {
         let mut dependencies = bean.dependencies.clone();
+        let mut lazy_dependencies = Vec::new();
         let mut config_keys = Vec::new();
 
         // Synthetic beans (e.g. the route table) carry a fully rendered
@@ -994,6 +1040,7 @@ impl<'a> DependencyResolver<'a> {
             return Resolution {
                 construction: precomputed.clone(),
                 dependencies,
+                lazy_dependencies,
                 config_keys,
             };
         }
@@ -1119,8 +1166,14 @@ impl<'a> DependencyResolver<'a> {
                     &dependency_type,
                     diagnostics,
                 );
-                for target in resolved.targets {
-                    push_unique(&mut dependencies, target);
+                if resolved.lazy {
+                    for target in resolved.targets {
+                        push_unique(&mut lazy_dependencies, target);
+                    }
+                } else {
+                    for target in resolved.targets {
+                        push_unique(&mut dependencies, target);
+                    }
                 }
                 args.push(resolved.expression);
             }
@@ -1171,8 +1224,14 @@ impl<'a> DependencyResolver<'a> {
                                         &dependency_type,
                                         diagnostics,
                                     );
-                                    for target in resolved.targets {
-                                        push_unique(&mut dependencies, target);
+                                    if resolved.lazy {
+                                        for target in resolved.targets {
+                                            push_unique(&mut lazy_dependencies, target);
+                                        }
+                                    } else {
+                                        for target in resolved.targets {
+                                            push_unique(&mut dependencies, target);
+                                        }
                                     }
                                     resolved.expression
                                 }
@@ -1227,6 +1286,7 @@ impl<'a> DependencyResolver<'a> {
         Resolution {
             construction,
             dependencies,
+            lazy_dependencies,
             config_keys,
         }
     }
@@ -1301,6 +1361,7 @@ impl<'a> DependencyResolver<'a> {
                     return ResolvedDependency {
                         expression: quote!(None),
                         targets: Vec::new(),
+                        lazy: false,
                     };
                 }
                 diagnostics.push(
@@ -1339,6 +1400,7 @@ impl<'a> DependencyResolver<'a> {
                     return ResolvedDependency {
                         expression: quote!(None),
                         targets: Vec::new(),
+                        lazy: false,
                     };
                 }
                 diagnostics.push(
@@ -1451,21 +1513,87 @@ impl<'a> DependencyResolver<'a> {
         let target_name = target.name.clone();
         let target_type = &target.effective_path;
         let arc_type = &dependency.arc_type;
+        if dependency.is_lazy {
+            if site.owner.scope == crate::ast::Scope::Prototype {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E0215",
+                        format!(
+                            "bean `{}` is prototype-scoped; `Lazy<T>` injection is singleton-only because fill steps run once at the end of refresh",
+                            owner.name
+                        ),
+                    )
+                    .at(source),
+                );
+                return ResolvedDependency::error();
+            }
+            let (require_target, unwrap_payload) = match &target.trait_object {
+                Some(trait_object) => (
+                    quote!(std::sync::Arc<#trait_object>),
+                    quote! { std::sync::Arc::unwrap_or_clone(__spring_dependency) },
+                ),
+                None => (quote!(#target_type), quote! { __spring_dependency }),
+            };
+            let expression = quote! {
+                {
+                    let (__spring_lazy, __spring_pending): (
+                        ::spring::Lazy<#arc_type>,
+                        ::spring::lazy::PendingSlot<#arc_type>,
+                    ) = ::spring::lazy::pending();
+                    let __spring_slot = __spring_pending;
+                    ctx.defer_fill(Box::new(
+                        move |__spring_ctx: &::spring::Container| -> ::spring::SpringResult<()> {
+                            let __spring_dependency: std::sync::Arc<#require_target> =
+                                __spring_ctx.require(#target_name)?;
+                            // The slot stores `Arc<T>` for the pointee `T`.
+                            let __spring_dependency: std::sync::Arc<#arc_type> =
+                                #unwrap_payload;
+                            __spring_slot.fill(__spring_dependency);
+                            Ok(())
+                        },
+                    ));
+                    __spring_lazy
+                }
+            };
+            self.record(
+                site,
+                describe_element(dependency),
+                vec![target_name.clone()],
+                vec![target_name.clone()],
+                "lazy edge, filled after refresh",
+            );
+            return ResolvedDependency {
+                expression,
+                targets: vec![target_name],
+                lazy: true,
+            };
+        }
+        // Trait-object lifecycle beans are stored as the sized wrapper
+        // `Arc<Arc<dyn Trait>>` (`require`/downcasts need `Sized`), so the
+        // downcast targets the wrapper and the payload is unwrapped to
+        // satisfy the injection's `Arc<dyn T>`.
+        let (require_target, unwrap_payload) = match &target.trait_object {
+            Some(trait_object) => (
+                quote!(std::sync::Arc<#trait_object>),
+                quote! { std::sync::Arc::unwrap_or_clone(__spring_dependency) },
+            ),
+            None => (quote!(#target_type), quote! { __spring_dependency }),
+        };
         let expression = if dependency.optional {
             quote! {
                 Some({
-                    let __spring_dependency: std::sync::Arc<#target_type> =
+                    let __spring_dependency: std::sync::Arc<#require_target> =
                         ctx.require(#target_name)?;
-                    let __spring_dependency: #arc_type = __spring_dependency;
+                    let __spring_dependency: #arc_type = #unwrap_payload;
                     __spring_dependency
                 })
             }
         } else {
             quote! {
                 {
-                    let __spring_dependency: std::sync::Arc<#target_type> =
+                    let __spring_dependency: std::sync::Arc<#require_target> =
                         ctx.require(#target_name)?;
-                    let __spring_dependency: #arc_type = __spring_dependency;
+                    let __spring_dependency: #arc_type = #unwrap_payload;
                     __spring_dependency
                 }
             }
@@ -1482,6 +1610,7 @@ impl<'a> DependencyResolver<'a> {
         ResolvedDependency {
             expression,
             targets: vec![target_name],
+            lazy: false,
         }
     }
 
@@ -1580,6 +1709,7 @@ impl<'a> DependencyResolver<'a> {
         ResolvedDependency {
             expression,
             targets,
+            lazy: false,
         }
     }
 
@@ -1870,11 +2000,15 @@ fn describe_element(element: &ElementType) -> String {
         (None, Some(concrete)) => format!("type `{concrete}`"),
         _ => "unknown".to_string(),
     };
-    if element.optional {
+    let mut description = if element.optional {
         format!("{base} (optional)")
     } else {
         base
+    };
+    if element.is_lazy {
+        description.push_str(" (lazy)");
     }
+    description
 }
 
 fn kind_name(kind: CollectionKind) -> &'static str {
@@ -1887,24 +2021,30 @@ fn kind_name(kind: CollectionKind) -> &'static str {
 struct ResolvedDependency {
     expression: TokenStream,
     targets: Vec<String>,
+    /// Lazy edges fill after refresh; they are recorded separately from the
+    /// creation-order dependencies.
+    lazy: bool,
 }
 
 impl ResolvedDependency {
     fn error() -> Self {
         Self {
+            lazy: false,
             expression: quote!(unreachable!("dependency resolution failed")),
             targets: Vec::new(),
         }
     }
 }
 
-/// One injectable element: `Arc<T>` or `Arc<dyn Trait>`.
+/// One injectable element: `Arc<T>` or `Arc<dyn Trait>`, optionally behind
+/// a `spring::Lazy<T>` slot.
 #[derive(Clone, Debug)]
 struct ElementType {
     arc_type: Type,
     trait_name: Option<String>,
     concrete: Option<String>,
     optional: bool,
+    is_lazy: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1924,6 +2064,24 @@ enum DependencyType {
 
 impl DependencyType {
     fn parse(ty: &Type) -> Option<Self> {
+        // `Lazy<T>` with `T` the pointee (`Lazy<dyn Repo>`, `Lazy<Peer>`):
+        // the slot resolves after every bean exists, so the edge never joins
+        // the creation graph and may close a cycle.
+        if let Some(inner) = lazy_inner(ty) {
+            if arc_inner(&inner).is_some() {
+                // `Arc` would double-wrap: `Lazy<T>::get()` already hands
+                // out `&Arc<T>`.
+                return None;
+            }
+            let (trait_name, concrete) = classify_inner(&inner)?;
+            return Some(Self::Single(ElementType {
+                arc_type: inner,
+                trait_name,
+                concrete,
+                optional: false,
+                is_lazy: true,
+            }));
+        }
         if let Some(inner) = option_inner(ty) {
             let arc_type = inner.clone();
             let base = arc_inner(&arc_type)?;
@@ -1933,6 +2091,7 @@ impl DependencyType {
                 trait_name,
                 concrete,
                 optional: true,
+                is_lazy: false,
             }));
         }
         if let Some(element) = vec_inner(ty).and_then(|inner| ElementType::parse_arc(&inner)) {
@@ -1955,6 +2114,7 @@ impl DependencyType {
             trait_name,
             concrete,
             optional: false,
+            is_lazy: false,
         }))
     }
 }
@@ -1968,6 +2128,7 @@ impl ElementType {
             trait_name,
             concrete,
             optional: false,
+            is_lazy: false,
         })
     }
 }
@@ -2040,6 +2201,15 @@ fn classify_inner(ty: &Type) -> Option<(Option<String>, Option<String>)> {
             let name = path.path.segments.last()?.ident.to_string();
             Some((None, Some(name)))
         }
+        _ => None,
+    }
+}
+
+/// Returns the `T` of a `Lazy<T>` injection type.
+fn lazy_inner(ty: &Type) -> Option<Type> {
+    let args = generic_args(ty, "Lazy")?;
+    match args.as_slice() {
+        [inner] => Some(inner.clone()),
         _ => None,
     }
 }
@@ -2142,7 +2312,11 @@ fn return_is_unit(output: &ReturnType) -> bool {
 }
 
 fn effective_type_path(bean: &Bean) -> TokenStream {
-    if bean.proxied {
+    if let Some(trait_object) = &bean.trait_object {
+        // `#[bean]` methods returning lifecycle trait objects are injected
+        // (and downcast) through the `dyn Trait` type itself.
+        quote!(#trait_object)
+    } else if bean.proxied {
         let ident = format_ident!("{}", bean.effective_type_name);
         quote!(#ident)
     } else {

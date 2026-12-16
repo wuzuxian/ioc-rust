@@ -6,7 +6,10 @@ use spring::prelude::*;
 
 fn main() -> SpringResult<()> {
     // Start-up runs to completion here: beans, then runners, then servers.
+    // `logging_from_env()` installs the RUST_LOG-driven `tracing` subscriber
+    // before anything runs, so container start-up itself is logged.
     let mut app = SpringApplication::builder()
+        .logging_from_env()
         .config_file("application.toml")
         .definitions(generated::definitions())
         .dashboard_from_config()

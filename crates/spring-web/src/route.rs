@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::handler::{handler_fn, AsyncHandler, Handler};
 use crate::http::HttpMethod;
-use crate::middleware::Middleware;
+use crate::middleware::{AsyncMiddleware, AsyncNext, Middleware};
 
 /// What serves a route. Synchronous handlers are executed off the adapter's
 /// event loop (bridging an async tail with [`spring::async_rt::block_on`]
@@ -14,6 +14,16 @@ use crate::middleware::Middleware;
 pub enum RouteHandler {
     Sync(Arc<dyn Handler>),
     Async(Arc<dyn AsyncHandler>),
+}
+
+/// One layer of the middleware chain wrapping a route. A sync [`Middleware`]
+/// blocks (it bridges an async downstream through the framework runtime when
+/// wrapping an async handler), while an [`AsyncMiddleware`] is awaited
+/// natively on the event loop.
+#[derive(Clone)]
+pub enum MiddlewareLayer {
+    Sync(Arc<dyn Middleware>),
+    Async(Arc<dyn AsyncMiddleware>),
 }
 
 /// One declared endpoint: verb + path template + handler plus the ordered
@@ -26,7 +36,7 @@ pub struct RouteDef {
     pub path: String,
     pub handler: RouteHandler,
     /// Ordered so the first entry runs outermost.
-    pub middlewares: Vec<Arc<dyn Middleware>>,
+    pub middlewares: Vec<MiddlewareLayer>,
 }
 
 impl RouteDef {
@@ -56,58 +66,147 @@ impl RouteDef {
     }
 
     /// True when this route can be awaited natively on the event loop: an
-    /// async handler with no sync middleware in front of it.
+    /// async handler whose middleware chain is either empty or entirely
+    /// async — nothing in the chain ever blocks.
     pub fn is_async_native(&self) -> bool {
-        matches!(self.handler, RouteHandler::Async(_)) && self.middlewares.is_empty()
+        matches!(self.handler, RouteHandler::Async(_))
+            && self
+                .middlewares
+                .iter()
+                .all(|layer| matches!(layer, MiddlewareLayer::Async(_)))
     }
 
     /// Applies the middleware chain (first entry outermost) and then the
-    /// handler. This is the *blocking* entry point: an async handler tail is
-    /// bridged with [`spring::async_rt::block_on`], so callers must run it off
-    /// their event loop (e.g. `spawn_blocking`). Async-native routes should
-    /// use [`RouteDef::execute_async`] instead.
+    /// handler. This is the *blocking* entry point: async pieces of the chain
+    /// (an async handler tail, async middleware layers) are bridged with
+    /// [`spring::async_rt::block_on`], so callers must run it off their event
+    /// loop (e.g. `spawn_blocking`). Async-native routes should use
+    /// [`RouteDef::execute_async`] instead.
     pub fn execute(
         &self,
         request: crate::http::Request,
     ) -> spring::SpringResult<crate::http::Response> {
-        let handler: Arc<dyn Handler> = match &self.handler {
-            RouteHandler::Sync(handler) => handler.clone(),
-            RouteHandler::Async(handler) => {
-                // Sync middleware needs a synchronous `next`; bridge the async
-                // tail through the framework runtime.
-                let handler = handler.clone();
-                handler_fn(move |request| spring::async_rt::block_on(handler.handle(request)))
+        // All-sync chains (the original shape) fold directly, exactly as
+        // before async middleware existed.
+        if !self
+            .middlewares
+            .iter()
+            .any(|layer| matches!(layer, MiddlewareLayer::Async(_)))
+        {
+            let sync_layers: Vec<Arc<dyn Middleware>> = self
+                .middlewares
+                .iter()
+                .filter_map(|layer| match layer {
+                    MiddlewareLayer::Sync(middleware) => Some(middleware.clone()),
+                    MiddlewareLayer::Async(_) => None,
+                })
+                .collect();
+            let handler = self.sync_handler();
+            if sync_layers.is_empty() {
+                return handler.handle(request);
             }
-        };
-        if self.middlewares.is_empty() {
-            return handler.handle(request);
+            let next = crate::middleware::chain(&sync_layers, handler);
+            return next(request);
         }
-        let next = crate::middleware::chain(&self.middlewares, handler);
+
+        // Mixed chains fold the same way; every async layer bridges with
+        // `block_on`, and its downstream sync remainder runs on the blocking
+        // pool so the runtime workers stay free.
+        let mut next: crate::middleware::SyncNext = Box::new({
+            let handler = self.sync_handler();
+            move |request| handler.handle(request)
+        });
+        for layer in self.middlewares.iter().rev() {
+            match layer {
+                MiddlewareLayer::Sync(middleware) => {
+                    let middleware = middleware.clone();
+                    let inner = next;
+                    next = Box::new(move |request| middleware.process(request, &inner));
+                }
+                MiddlewareLayer::Async(middleware) => {
+                    let middleware = middleware.clone();
+                    let inner = next;
+                    // The async layer awaits the sync remainder once per
+                    // request; share it up front (once per chain build, not
+                    // per request) so the wrapping closure stays `Fn`.
+                    let shared = Arc::new(move |request| (inner.as_ref())(request));
+                    next = Box::new(move |request| {
+                        let shared = shared.clone();
+                        let async_next: AsyncNext = Arc::new(move |request| {
+                            let shared = shared.clone();
+                            Box::pin(async move {
+                                tokio::task::spawn_blocking(move || (shared.as_ref())(request))
+                                    .await
+                                    .map_err(|join_error| spring::SpringError::Other {
+                                        message: format!("route task failed: {join_error}"),
+                                    })?
+                            })
+                        });
+                        spring::async_rt::block_on(middleware.process(request, async_next))
+                    });
+                }
+            }
+        }
         next(request)
     }
 
-    /// Native async entry point: awaits the handler on the caller's executor.
-    /// For routes that are not [`RouteDef::is_async_native`] this falls back
-    /// to the blocking [`RouteDef::execute`] on the framework runtime.
+    /// Native async entry point: awaits the whole chain on the caller's
+    /// executor. Async-native routes (async handler, only async middleware)
+    /// never touch a blocking thread; anything else falls back to the
+    /// blocking [`RouteDef::execute`] on the blocking pool. Requires a tokio
+    /// runtime context (the adapters and `async_rt::block_on` provide one).
     pub fn execute_async(
         &self,
         request: crate::http::Request,
     ) -> spring::async_rt::BoxFuture<'static, spring::SpringResult<crate::http::Response>> {
-        match &self.handler {
-            RouteHandler::Async(handler) if self.middlewares.is_empty() => {
+        if let RouteHandler::Async(handler) = &self.handler {
+            if self.is_async_native() {
+                let layers: Vec<Arc<dyn AsyncMiddleware>> = self
+                    .middlewares
+                    .iter()
+                    .filter_map(|layer| match layer {
+                        MiddlewareLayer::Async(middleware) => Some(middleware.clone()),
+                        MiddlewareLayer::Sync(_) => None,
+                    })
+                    .collect();
                 let handler = handler.clone();
-                // Move the Arc into the future so it outlives this function.
-                Box::pin(async move { handler.handle(request).await })
+                let next: AsyncNext = crate::middleware::chain_async(&layers, handler);
+                return Box::pin(async move { next(request).await });
             }
-            _ => {
-                let route = self.clone();
-                Box::pin(async move { route.execute(request) })
+        }
+        let route = self.clone();
+        Box::pin(async move {
+            // Keep the caller's event loop free: the blocking chain (sync
+            // handler or any sync middleware layer) runs on the blocking pool.
+            tokio::task::spawn_blocking(move || route.execute(request))
+                .await
+                .map_err(|join_error| spring::SpringError::Other {
+                    message: format!("route task failed: {join_error}"),
+                })?
+        })
+    }
+
+    /// A synchronous view of this route: the sync handler itself, or the
+    /// async handler bridged through [`spring::async_rt::block_on`].
+    fn sync_handler(&self) -> Arc<dyn Handler> {
+        match &self.handler {
+            RouteHandler::Sync(handler) => handler.clone(),
+            RouteHandler::Async(handler) => {
+                let handler = handler.clone();
+                handler_fn(move |request| spring::async_rt::block_on(handler.handle(request)))
             }
         }
     }
 
     pub fn with_middleware(mut self, middleware: Arc<dyn Middleware>) -> Self {
-        self.middlewares.push(middleware);
+        self.middlewares.push(MiddlewareLayer::Sync(middleware));
+        self
+    }
+
+    /// Appends an async middleware layer (outermost position follows call
+    /// order, like [`RouteDef::with_middleware`]).
+    pub fn with_async_middleware(mut self, middleware: Arc<dyn AsyncMiddleware>) -> Self {
+        self.middlewares.push(MiddlewareLayer::Async(middleware));
         self
     }
 
@@ -339,5 +438,93 @@ mod tests {
         })
         .unwrap();
         assert_eq!(response.body_string(), "ok");
+    }
+
+    struct AsyncTag(&'static str);
+
+    #[async_trait::async_trait]
+    impl crate::middleware::AsyncMiddleware for AsyncTag {
+        async fn process(
+            &self,
+            request: Request,
+            next: crate::middleware::AsyncNext,
+        ) -> SpringResult<Response> {
+            let mut response = next(request).await?;
+            response.set_header("x-tag", self.0);
+            Ok(response)
+        }
+    }
+
+    #[tokio::test]
+    async fn async_middleware_chains_run_natively() {
+        let route = RouteDef::get_async(
+            "/tagged",
+            crate::async_handler_fn(async |request: Request| {
+                Ok(Response::text(200, format!("async {}", request.path)))
+            }),
+        )
+        .with_async_middleware(Arc::new(AsyncTag("outer")))
+        .with_async_middleware(Arc::new(AsyncTag("inner")));
+        assert!(route.is_async_native());
+        let response = route
+            .execute_async(Request::new(HttpMethod::Get, "/tagged"))
+            .await
+            .unwrap();
+        assert_eq!(response.body_string(), "async /tagged");
+        assert_eq!(response.headers().get_all("x-tag"), vec!["inner", "outer"]);
+    }
+
+    #[test]
+    fn async_middleware_chains_bridge_for_sync_callers() {
+        // The blocking entry drives the async chain with `block_on`, so it
+        // must be called off the event loop — a plain thread here.
+        let route = RouteDef::get_async(
+            "/tagged",
+            crate::async_handler_fn(async |request: Request| {
+                Ok(Response::text(200, format!("async {}", request.path)))
+            }),
+        )
+        .with_async_middleware(Arc::new(AsyncTag("outer")))
+        .with_async_middleware(Arc::new(AsyncTag("inner")));
+        let response = route
+            .execute(Request::new(HttpMethod::Get, "/tagged"))
+            .unwrap();
+        assert_eq!(response.body_string(), "async /tagged");
+        assert_eq!(response.headers().get_all("x-tag"), vec!["inner", "outer"]);
+    }
+
+    #[tokio::test]
+    async fn mixed_chains_fall_back_to_the_blocking_pool() {
+        struct SyncTag(&'static str);
+        impl crate::middleware::Middleware for SyncTag {
+            fn process(
+                &self,
+                request: Request,
+                next: &dyn Fn(Request) -> SpringResult<Response>,
+            ) -> SpringResult<Response> {
+                let mut response = next(request)?;
+                response.set_header("x-tag", self.0);
+                Ok(response)
+            }
+        }
+
+        let route = RouteDef::get_async(
+            "/mixed",
+            crate::async_handler_fn(async |_request: Request| Ok(Response::text(200, "mixed"))),
+        )
+        .with_middleware(Arc::new(SyncTag("sync")))
+        .with_async_middleware(Arc::new(AsyncTag("async-inner")));
+        assert!(!route.is_async_native());
+        let response = route
+            .execute_async(Request::new(HttpMethod::Get, "/mixed"))
+            .await
+            .unwrap();
+        assert_eq!(response.body_string(), "mixed");
+        // `sync` was declared first so it runs outermost; the inner async
+        // layer writes its header on the way out first.
+        assert_eq!(
+            response.headers().get_all("x-tag"),
+            vec!["async-inner", "sync"]
+        );
     }
 }

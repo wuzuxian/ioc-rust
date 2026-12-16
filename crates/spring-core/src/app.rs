@@ -34,6 +34,7 @@ pub struct SpringApplication {
     dashboard: DashboardPreference,
     creation_timeout: Duration,
     shutdown_timeout: Option<Duration>,
+    drain_timeout: Option<Duration>,
     runtime: Option<Handle>,
 }
 
@@ -68,6 +69,7 @@ impl Default for SpringApplication {
             dashboard: DashboardPreference::Auto,
             creation_timeout: Duration::from_secs(30),
             shutdown_timeout: None,
+            drain_timeout: None,
             runtime: None,
         }
     }
@@ -173,6 +175,15 @@ impl SpringApplication {
         self
     }
 
+    /// Fallback drain budget for servers that do not declare their own
+    /// [`crate::Server::drain_timeout`]: once a server exceeds the budget
+    /// after `stop()`, shutdown abandons it (recording a `shutdown_timeout`
+    /// event) and continues with the rest.
+    pub fn drain_timeout(mut self, timeout: Duration) -> Self {
+        self.drain_timeout = Some(timeout);
+        self
+    }
+
     /// Runs every async feature of the framework (async bean factories,
     /// [`crate::AsyncRunner`]/[`crate::AsyncServer`], async web handlers) on
     /// this tokio runtime instead of the built-in shared one. Typical use:
@@ -180,6 +191,23 @@ impl SpringApplication {
     /// inside `#[tokio::main]`, so async beans and handlers share one runtime.
     pub fn runtime(mut self, handle: Handle) -> Self {
         self.runtime = Some(handle);
+        self
+    }
+
+    /// Installs a `tracing` subscriber driven by `RUST_LOG` (default `info`)
+    /// immediately — before the banner, configuration and container run — so
+    /// container start-up itself is logged. Requires the `tracing` feature
+    /// (`spring = { features = ["tracing"] }`); a subscriber installed by the
+    /// application is left untouched. Without the feature this method does
+    /// not exist and no logging dependency is compiled in.
+    #[cfg(feature = "tracing")]
+    pub fn logging_from_env(self) -> Self {
+        use tracing_subscriber::EnvFilter;
+        let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .try_init();
         self
     }
 
@@ -279,6 +307,7 @@ impl SpringApplication {
             servers: started,
             dashboard_url,
             shutdown_timeout: self.shutdown_timeout,
+            drain_timeout: self.drain_timeout,
             finished: false,
         })
     }
@@ -423,7 +452,7 @@ pub(crate) fn merged_definitions(
     merged
 }
 
-fn run_runners(container: &Arc<Container>) -> SpringResult<()> {
+pub(crate) fn run_runners(container: &Arc<Container>) -> SpringResult<()> {
     let context = container.context().clone();
     for (name, hook) in container.runner_hooks() {
         let instance = container.get(&name)?;
@@ -455,6 +484,7 @@ pub struct StartedApplication {
     servers: StartedServers,
     dashboard_url: Option<String>,
     shutdown_timeout: Option<Duration>,
+    drain_timeout: Option<Duration>,
     finished: bool,
 }
 
@@ -482,15 +512,21 @@ impl StartedApplication {
         self.container.wait_for_shutdown_timeout(timeout)
     }
 
-    /// Cancels the root context, stops every server, waits for their threads,
-    /// then destroys beans in reverse creation order. Idempotent.
+    /// Cancels the root context, stops every server, waits for each of them
+    /// to drain within its budget (abandoning the ones that exceed it), joins
+    /// the finished threads, then destroys beans in reverse creation order.
+    /// Idempotent.
     pub fn shutdown(&mut self) {
         if self.finished {
             return;
         }
         self.finished = true;
 
+        // Stage 1: cancel the root context so every `AppContext` waiter and
+        // server loop sees the shutdown request.
         self.container.context().cancel();
+
+        // Stage 2: ask every server to stop.
         for thread in &self.servers.servers {
             if let Err(error) = thread.server.stop() {
                 self.container.events().emit(
@@ -501,12 +537,39 @@ impl StartedApplication {
             }
         }
 
-        let deadline = self
+        // Stage 3: wait for each server thread, with an independent drain
+        // budget per server (its own `drain_timeout`, falling back to the
+        // builder-level budget). Servers exceeding their budget are abandoned
+        // — they keep the process's threads but no longer block shutdown —
+        // and recorded with a `shutdown_timeout` event.
+        let global_deadline = self
             .shutdown_timeout
             .map(|timeout| Instant::now() + timeout);
-        let mut remaining = self.servers.servers.len();
-        while remaining > 0 {
-            let received = match deadline {
+        let drain_deadlines: Vec<Option<Instant>> = self
+            .servers
+            .servers
+            .iter()
+            .map(|thread| {
+                thread
+                    .server
+                    .drain_timeout()
+                    .or(self.drain_timeout)
+                    .map(|budget| Instant::now() + budget)
+            })
+            .collect();
+        let mut pending: Vec<usize> = (0..self.servers.servers.len()).collect();
+        while !pending.is_empty() {
+            // Wake for whichever comes first: the next completion, the
+            // earliest drain deadline, or the global shutdown timeout.
+            let next_deadline = pending
+                .iter()
+                .filter_map(|index| drain_deadlines[*index])
+                .min();
+            let next_deadline = match (next_deadline, global_deadline) {
+                (Some(drain), Some(global)) => Some(drain.min(global)),
+                (drain, global) => drain.or(global),
+            };
+            let received = match next_deadline {
                 None => self.servers.finished.recv().map_err(|_| ()),
                 Some(deadline) => {
                     let now = Instant::now();
@@ -525,19 +588,54 @@ impl StartedApplication {
                     if let Some(thread) = self.servers.servers.get_mut(index) {
                         thread.done = true;
                     }
-                    remaining -= 1;
+                    pending.retain(|pending_index| *pending_index != index);
                 }
                 Err(()) => {
-                    self.container.events().emit(
-                        "shutdown_timeout",
-                        None,
-                        "server threads did not stop within the shutdown timeout",
-                    );
-                    break;
+                    let now = Instant::now();
+                    let expired: Vec<usize> = pending
+                        .iter()
+                        .copied()
+                        .filter(|index| {
+                            drain_deadlines[*index]
+                                .map(|deadline| deadline <= now)
+                                .unwrap_or(false)
+                        })
+                        .collect();
+                    if expired.is_empty() {
+                        // Not a drain deadline: the global shutdown timeout
+                        // gave up on every remaining server.
+                        self.container.events().emit(
+                            "shutdown_timeout",
+                            None,
+                            "server threads did not stop within the shutdown timeout",
+                        );
+                        break;
+                    }
+                    for index in expired {
+                        let (name, budget_ms) = {
+                            let thread = &self.servers.servers[index];
+                            let budget = thread
+                                .server
+                                .drain_timeout()
+                                .or(self.drain_timeout)
+                                .map(|duration| duration.as_millis().to_string())
+                                .unwrap_or_else(|| "none".to_string());
+                            (thread.name.clone(), budget)
+                        };
+                        self.container.events().emit(
+                            "shutdown_timeout",
+                            Some(name),
+                            format!(
+                                "server did not stop within its drain budget of {budget_ms} ms"
+                            ),
+                        );
+                        pending.retain(|pending_index| *pending_index != index);
+                    }
                 }
             }
         }
 
+        // Stage 4: join the threads that finished; abandoned ones detach.
         for thread in &mut self.servers.servers {
             if !thread.done {
                 continue;
@@ -547,6 +645,7 @@ impl StartedApplication {
             }
         }
 
+        // Stage 5: destroy beans in reverse creation order.
         self.container.close();
     }
 }

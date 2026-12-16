@@ -69,9 +69,9 @@ impl EventBus {
         let event = BeanEvent {
             id: inner.seq,
             at: now_ms(),
-            kind,
-            bean,
-            message,
+            kind: kind.clone(),
+            bean: bean.clone(),
+            message: message.clone(),
             duration_ms,
             thread: std::thread::current()
                 .name()
@@ -82,6 +82,9 @@ impl EventBus {
         while inner.events.len() > self.capacity {
             inner.events.pop_front();
         }
+        drop(inner);
+        #[cfg(feature = "tracing")]
+        bridge_to_tracing(&event);
         event
     }
 
@@ -126,4 +129,74 @@ pub(crate) fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Mirrors an event into `tracing` when the `tracing` feature is enabled.
+/// Failure-ish kinds log at warn/error, everything else at info; the fields
+/// keep the bean name and duration so `RUST_LOG=spring_core=debug` style
+/// filters stay useful.
+#[cfg(feature = "tracing")]
+fn bridge_to_tracing(event: &BeanEvent) {
+    let failed = event.kind.ends_with("_failed");
+    let degraded = event.kind == "shutdown_timeout" || event.kind == "server_stop_failed";
+    let name = event.bean.as_deref().unwrap_or("-");
+    match event.duration_ms {
+        Some(duration) => {
+            let duration = duration as u64;
+            if failed {
+                tracing::error!(
+                    kind = event.kind.as_str(),
+                    bean = name,
+                    duration_ms = duration,
+                    "{}",
+                    event.message
+                );
+            } else if degraded {
+                tracing::warn!(
+                    kind = event.kind.as_str(),
+                    bean = name,
+                    duration_ms = duration,
+                    "{}",
+                    event.message
+                );
+            } else {
+                tracing::info!(
+                    kind = event.kind.as_str(),
+                    bean = name,
+                    duration_ms = duration,
+                    "{}",
+                    event.message
+                );
+            }
+        }
+        None => {
+            if failed {
+                tracing::error!(kind = event.kind.as_str(), bean = name, "{}", event.message);
+            } else if degraded {
+                tracing::warn!(kind = event.kind.as_str(), bean = name, "{}", event.message);
+            } else {
+                tracing::info!(kind = event.kind.as_str(), bean = name, "{}", event.message);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "tracing"))]
+mod tracing_tests {
+    use super::*;
+
+    /// The bridge must never break the in-memory event log: with or without
+    /// a subscriber installed, events land in the ring buffer unchanged.
+    #[test]
+    fn events_still_recorded_alongside_tracing() {
+        let bus = EventBus::new(64);
+        let event = bus.emit("bean_created", Some("demo".to_string()), "created");
+        assert_eq!(event.kind, "bean_created");
+        let failed = bus.emit("runner_failed", Some("demo".to_string()), "boom");
+        assert_eq!(failed.kind, "runner_failed");
+        let timed = bus.emit_timed("bean_created", None, "slow", 12.5);
+        assert_eq!(timed.duration_ms, Some(12.5));
+        let tail = bus.tail(10);
+        assert_eq!(tail.len(), 3);
+    }
 }

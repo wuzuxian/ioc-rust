@@ -305,6 +305,11 @@ pub struct Bean {
     pub public: bool,
     pub kind: StructKind,
     pub type_path: syn::Path,
+    /// `Some` when a `#[bean]` method returns a whitelisted lifecycle trait
+    /// object (`Arc<dyn Server>` and friends): the canonical `dyn Trait` type
+    /// the generated caster/accessors downcast to. The instance is stored in
+    /// its `Arc<dyn ...>` shape, so no re-wrapping is needed.
+    pub trait_object: Option<syn::Type>,
     pub role: Role,
     pub scope: Scope,
     pub lazy: bool,
@@ -324,6 +329,10 @@ pub struct Bean {
     pub routes: Vec<RouteSpec>,
     pub construction: Option<Construction>,
     pub dependencies: Vec<String>,
+    /// Targets resolved through `spring::Lazy<T>` slots: filled after every
+    /// bean exists, so they never join the creation graph and are exempt
+    /// from the `E0230` cycle check when they are the only edges of a cycle.
+    pub lazy_dependencies: Vec<String>,
     pub config_keys: Vec<String>,
     pub effective_type_name: String,
     pub proxied: bool,
@@ -879,6 +888,7 @@ impl Scanner {
             public,
             kind,
             type_path: path,
+            trait_object: None,
             role,
             scope: args.scope.unwrap_or(Scope::Singleton),
             lazy: args.lazy,
@@ -898,6 +908,7 @@ impl Scanner {
             routes: Vec::new(),
             construction: None,
             dependencies: Vec::new(),
+            lazy_dependencies: Vec::new(),
             config_keys: Vec::new(),
             effective_type_name: String::new(),
             proxied: false,
@@ -1426,30 +1437,55 @@ impl Scanner {
             );
             return;
         };
-        let Some(type_path) = path_only(&target) else {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    "E0411",
-                    format!(
-                        "#[bean] method `{parent_struct}::{method_name}` must return `Arc<T>` where `T` is a concrete type, not a trait object"
-                    ),
-                )
-                .at(&raw.source),
-            );
-            return;
+        // Lifecycle trait objects (`Arc<dyn Server>` and friends) are the
+        // allowed exception to the concrete-type contract: the instance is
+        // stored in its `Arc<dyn ...>` shape and driven through the regular
+        // lifecycle machinery. Any other trait object stays rejected.
+        let lifecycle_return = lifecycle_trait_object_return(&target);
+        let (mut type_path, trait_object, trait_use) = match path_only(&target) {
+            Some(path) => (path, None, None),
+            None => match &lifecycle_return {
+                Some(spec) => {
+                    let path = syn::parse_str::<syn::Path>(spec.framework_path)
+                        .expect("lifecycle trait path is static");
+                    let trait_use = TraitUse {
+                        name: spec.trait_name.to_string(),
+                        // Lifecycle traits are never AOP targets.
+                        proxy_supported: false,
+                    };
+                    (path, Some(spec.trait_object_type()), Some(trait_use))
+                }
+                None => {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0411",
+                            format!(
+                                "#[bean] method `{parent_struct}::{method_name}` must return `Arc<T>` where `T` is a concrete type, or one of the lifecycle trait objects `Arc<dyn Server>` / `Arc<dyn AsyncServer>` / `Arc<dyn Runner>` / `Arc<dyn AsyncRunner>`"
+                            ),
+                        )
+                        .at(&raw.source),
+                    );
+                    return;
+                }
+            },
         };
-        let mut type_path = type_path;
-        let Some(struct_name) = type_last_ident(&target) else {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    "E0411",
-                    format!(
-                        "#[bean] method `{parent_struct}::{method_name}` returns an unnamed type"
-                    ),
-                )
-                .at(&raw.source),
-            );
-            return;
+        let struct_name = match type_last_ident(&target) {
+            Some(name) => name,
+            None => match &lifecycle_return {
+                Some(spec) => spec.trait_name.to_string(),
+                None => {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0411",
+                            format!(
+                                "#[bean] method `{parent_struct}::{method_name}` returns an unnamed type"
+                            ),
+                        )
+                        .at(&raw.source),
+                    );
+                    return;
+                }
+            },
         };
 
         if type_path.segments.len() == 1 {
@@ -1510,6 +1546,7 @@ impl Scanner {
             public,
             kind: StructKind::Named,
             type_path,
+            trait_object,
             role: Role::Component,
             scope: args.scope.unwrap_or(Scope::Singleton),
             lazy: args.lazy,
@@ -1529,18 +1566,21 @@ impl Scanner {
                 returns_result,
             }),
             condition: bean_condition,
-            lifecycle: if args.server {
-                LifecycleKind::Server
-            } else {
-                LifecycleKind::None
-            },
+            lifecycle: lifecycle_return.map(|spec| spec.kind).unwrap_or_else(|| {
+                if args.server {
+                    LifecycleKind::Server
+                } else {
+                    LifecycleKind::None
+                }
+            }),
             config_properties: None,
-            traits: Vec::new(),
+            traits: trait_use.into_iter().collect(),
             advice_methods: Vec::new(),
             aspect_order: 0,
             routes: Vec::new(),
             construction: None,
             dependencies: Vec::new(),
+            lazy_dependencies: Vec::new(),
             config_keys: Vec::new(),
             effective_type_name: String::new(),
             proxied: false,
@@ -2654,6 +2694,78 @@ fn arc_inner_type(ty: &Type) -> Option<&Type> {
 fn path_only(ty: &Type) -> Option<syn::Path> {
     match ty {
         Type::Path(path) if path.qself.is_none() => Some(path.path.clone()),
+        _ => None,
+    }
+}
+
+/// The lifecycle trait a `#[bean]` method may return as a trait object.
+struct LifecycleTraitReturn {
+    kind: LifecycleKind,
+    trait_name: &'static str,
+    /// Absolute path of the trait, e.g. `::spring::Server`.
+    framework_path: &'static str,
+}
+
+impl LifecycleTraitReturn {
+    /// The canonical `dyn Trait` type generated casters and accessors use, so
+    /// `TypeId` lookups stay independent of how user code spelled the path.
+    fn trait_object_type(&self) -> syn::Type {
+        syn::parse_str::<syn::Type>(&format!("dyn {}", self.framework_path))
+            .expect("lifecycle trait object type is static")
+    }
+}
+
+/// Matches a `#[bean]` return type against the lifecycle trait object
+/// whitelist: `Arc<dyn Server>`, `Arc<dyn AsyncServer>`, `Arc<dyn Runner>`
+/// and `Arc<dyn AsyncRunner>` (any trait-path spelling, plus `+ Send + Sync`
+/// bounds). Anything else — including multi-trait objects — is rejected so
+/// the concrete-type contract stays the default.
+fn lifecycle_trait_object_return(ty: &Type) -> Option<LifecycleTraitReturn> {
+    let Type::TraitObject(object) = ty else {
+        return None;
+    };
+    let mut trait_name: Option<String> = None;
+    for bound in &object.bounds {
+        match bound {
+            TypeParamBound::Lifetime(_) => {}
+            TypeParamBound::Trait(trait_bound) => {
+                let name = trait_bound
+                    .path
+                    .segments
+                    .last()
+                    .map(|segment| segment.ident.to_string())?;
+                if matches!(name.as_str(), "Send" | "Sync" | "Unpin") {
+                    continue;
+                }
+                if trait_name.is_some() {
+                    return None;
+                }
+                trait_name = Some(name);
+            }
+            _ => return None,
+        }
+    }
+    match trait_name.as_deref() {
+        Some("Server") => Some(LifecycleTraitReturn {
+            kind: LifecycleKind::Server,
+            trait_name: "Server",
+            framework_path: "::spring::Server",
+        }),
+        Some("AsyncServer") => Some(LifecycleTraitReturn {
+            kind: LifecycleKind::AsyncServer,
+            trait_name: "AsyncServer",
+            framework_path: "::spring::AsyncServer",
+        }),
+        Some("Runner") => Some(LifecycleTraitReturn {
+            kind: LifecycleKind::Runner,
+            trait_name: "Runner",
+            framework_path: "::spring::Runner",
+        }),
+        Some("AsyncRunner") => Some(LifecycleTraitReturn {
+            kind: LifecycleKind::AsyncRunner,
+            trait_name: "AsyncRunner",
+            framework_path: "::spring::AsyncRunner",
+        }),
         _ => None,
     }
 }

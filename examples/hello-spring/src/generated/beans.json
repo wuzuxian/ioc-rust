@@ -342,6 +342,69 @@
       "type_path": "beans::ProdGuard"
     },
     {
+      "accessor": "generated::get_lazy_knight",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::LazyKnight",
+      "lazy": false,
+      "name": "lazyKnight",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:309:12",
+      "struct_name": "LazyKnight",
+      "traits": [
+        {
+          "name": "RoundTable",
+          "path": "beans::RoundTable",
+          "proxy_supported": false
+        }
+      ],
+      "type_path": "beans::LazyKnight"
+    },
+    {
+      "accessor": "generated::get_lazy_squire",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::LazySquire",
+      "lazy": false,
+      "name": "lazySquire",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:323:12",
+      "struct_name": "LazySquire",
+      "traits": [
+        {
+          "name": "RoundTable",
+          "path": "beans::RoundTable",
+          "proxy_supported": false
+        }
+      ],
+      "type_path": "beans::LazySquire"
+    },
+    {
+      "accessor": "generated::get_lazy_wiring_check",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::LazyWiringCheck",
+      "lazy": false,
+      "name": "lazyWiringCheck",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:339:12",
+      "struct_name": "LazyWiringCheck",
+      "traits": [],
+      "type_path": "beans::LazyWiringCheck"
+    },
+    {
       "accessor": "generated::get_connection_pool",
       "config_keys": [],
       "dependencies": [

@@ -154,6 +154,91 @@ fn detects_circular_dependencies_at_generation_time() {
 }
 
 #[test]
+fn lazy_edges_break_construction_cycles() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct A {
+            #[inject]
+            pub(crate) b: Lazy<B>,
+        }
+        #[service]
+        pub struct B {
+            #[inject]
+            pub(crate) a: Lazy<A>,
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "a fully lazy cycle is legal: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+    assert!(
+        code.contains("::spring::lazy::PendingSlot<crate::beans::B>"),
+        "{code}"
+    );
+    assert!(code.contains("ctx.defer_fill(Box::new("), "{code}");
+    assert!(
+        code.contains("__spring_slot.fill(__spring_dependency)"),
+        "{code}"
+    );
+
+    // Lazy edges stay out of the creation graph: no bean depends on the
+    // other for ordering, and the wiring report still names the target.
+    let bean_a = outcome
+        .beans
+        .iter()
+        .find(|bean| bean.name == "a")
+        .expect("bean a should exist");
+    assert!(bean_a.dependencies.is_empty(), "{bean_a:?}");
+    assert_eq!(bean_a.lazy_dependencies, vec!["b".to_string()]);
+}
+
+#[test]
+fn lazy_injection_stays_rejected_on_prototype_beans() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct Peer;
+
+        #[service(scope = "prototype")]
+        pub struct RequestScope {
+            #[inject]
+            pub(crate) peer: Lazy<Peer>,
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert_error(&outcome, "E0215");
+}
+
+#[test]
+fn lazy_injection_targets_are_recorded_for_the_wiring_report() {
+    let directory = project(
+        r#"
+        use spring::prelude::*;
+        #[service]
+        pub struct Peer;
+
+        #[service]
+        pub struct Holder {
+            #[inject]
+            pub(crate) peer: Lazy<Peer>,
+        }
+        "#,
+    );
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let report = outcome.report.expect("report should be generated");
+    assert!(report.contains("(lazy)"), "{report}");
+}
+
+#[test]
 fn rejects_aop_on_methods_that_do_not_return_spring_result() {
     let directory = project(
         r#"
@@ -1157,6 +1242,101 @@ impl Tracer {
     assert_error(&outcome(&directory), "E0414");
 }
 
+#[test]
+fn bean_method_accepts_lifecycle_trait_object_returns() {
+    let source = r#"
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use spring::prelude::*;
+
+pub struct GrpcServer;
+
+#[async_trait]
+impl AsyncServer for GrpcServer {
+    async fn run(&self, _ctx: AppContext, _ready: ReadySignal) -> SpringResult<()> {
+        Ok(())
+    }
+
+    fn stop(&self) -> SpringResult<()> {
+        Ok(())
+    }
+}
+
+#[configuration]
+pub struct InfraConfig;
+
+impl InfraConfig {
+    #[bean]
+    pub(crate) async fn grpc_server(&self) -> SpringResult<Arc<dyn AsyncServer>> {
+        Ok(Arc::new(GrpcServer) as Arc<dyn AsyncServer>)
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+
+    let bean = outcome
+        .beans
+        .iter()
+        .find(|bean| bean.name == "grpcServer")
+        .expect("trait-object bean method should be generated");
+    assert_eq!(bean.struct_name, "AsyncServer");
+
+    let code = compact(&outcome.code.expect("code should be generated"));
+    // The instance is stored as the sized `Arc<Arc<dyn AsyncServer>>`
+    // wrapper (`Any` downcasts need `Sized`), so the server caster downcasts
+    // to the wrapper, unwraps the trait object and wraps the adapter.
+    assert!(
+        code.contains("downcast::<std::sync::Arc<dyn::spring::AsyncServer>>()"),
+        "{code}"
+    );
+    assert!(
+        code.contains("std::sync::Arc::unwrap_or_clone(bean)"),
+        "{code}"
+    );
+    assert!(code.contains("AsyncServerAdapter::new(bean)"), "{code}");
+    assert!(
+        code.contains("ctx.require(\"infraConfig\")"),
+        "the parent configuration stays a dependency: {code}"
+    );
+    // The accessor hands out the trait object itself.
+    assert!(
+        code.contains("ctx.require::<std::sync::Arc<dyn::spring::AsyncServer>>"),
+        "{code}"
+    );
+}
+
+#[test]
+fn bean_method_still_rejects_plain_trait_object_returns() {
+    let source = r#"
+use std::sync::Arc;
+
+use spring::prelude::*;
+
+pub trait Sink: Send + Sync {
+    fn send(&self) -> SpringResult<()>;
+}
+
+#[configuration]
+pub struct Config;
+
+impl Config {
+    #[bean]
+    pub(crate) fn sink(&self) -> Arc<dyn Sink> {
+        unimplemented!()
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0411");
+}
+
 const CONDITIONAL_SOURCE: &str = r#"
 use spring::prelude::*;
 
@@ -1408,6 +1588,86 @@ fn routes_generate_web_routes_bean() {
         "{code}"
     );
     assert!(code.contains("get_web_routes"), "{code}");
+}
+
+#[test]
+fn mixed_middleware_chains_dispatch_by_implemented_trait() {
+    let source = r#"
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use spring::prelude::*;
+use spring_web::prelude::*;
+
+#[controller]
+pub struct ReportController;
+
+impl ReportController {
+    #[get("/reports", middleware = "syncGuard, asyncGuard")]
+    pub async fn get_report(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "report"))
+    }
+}
+
+#[service]
+pub struct SyncGuard;
+
+impl Middleware for SyncGuard {
+    fn process(
+        &self,
+        request: Request,
+        next: &dyn Fn(Request) -> SpringResult<Response>,
+    ) -> SpringResult<Response> {
+        next(request)
+    }
+}
+
+#[service]
+pub struct AsyncGuard;
+
+#[async_trait]
+impl AsyncMiddleware for AsyncGuard {
+    async fn process(&self, request: Request, next: AsyncNext) -> SpringResult<Response> {
+        next(request).await
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("generated code"));
+
+    // Each middleware bean resolves into the chain layer matching the trait
+    // it implements.
+    assert!(
+        code.contains("Arc<dyn::spring_web::Middleware>=ctx.require::<crate::beans::SyncGuard>"),
+        "{code}"
+    );
+    assert!(
+        code.contains(
+            "Arc<dyn::spring_web::AsyncMiddleware>=ctx.require::<crate::beans::AsyncGuard>"
+        ),
+        "{code}"
+    );
+    assert!(
+        code.contains(".with_middleware(std::sync::Arc::clone(&__spring_mw_sync_guard))"),
+        "{code}"
+    );
+    assert!(
+        code.contains(".with_async_middleware(std::sync::Arc::clone(&__spring_mw_async_guard))"),
+        "{code}"
+    );
+    // The async handler keeps its async registration.
+    assert!(code.contains("RouteDef::get_async(\"/reports\","), "{code}");
+    // Both middleware beans join the webRoutes dependencies.
+    let web_routes = outcome
+        .beans
+        .iter()
+        .find(|bean| bean.name == "webRoutes")
+        .expect("webRoutes should be generated");
+    assert!(web_routes.dependencies.contains(&"syncGuard".to_string()));
+    assert!(web_routes.dependencies.contains(&"asyncGuard".to_string()));
 }
 
 #[test]

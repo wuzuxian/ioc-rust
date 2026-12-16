@@ -14,6 +14,15 @@ tiny_http.workspace = true
 tokio.workspace = true
 toml.workspace = true
 ctrlc.workspace = true
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", optional = true, features = ["env-filter"] }
+
+[features]
+# Optional `tracing` bridge: the EventBus mirrors every event into `tracing`
+# and `SpringApplication::builder().logging_from_env()` installs a
+# `RUST_LOG`-driven subscriber. Without the feature the dependencies vanish
+# and behaviour is unchanged.
+tracing = ["dep:tracing", "dep:tracing-subscriber"]
 
 [dev-dependencies]
 async-trait.workspace = true

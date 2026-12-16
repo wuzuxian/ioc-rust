@@ -17,7 +17,7 @@
 | **M4**（P2-1） | ✅ 已完成 | 条件装配 |
 | **M5**（P2-3、P2-4、P3-1） | ✅ 已完成 | 配置体系、Banner、装配决策报告（日志与 YAML 留作后续） |
 | **M6**（异步 tokio 适配） | ✅ 已完成 | 共享 async runtime、async Bean 工厂/钩子、`AsyncRunner`/`AsyncServer`、异步 Web handler、`AppContext` 异步等待 |
-| **M7**（P4-1 ~ P4-7，收编 P1-2 / P2-4） | 📋 规划 | 异步收尾与 Web 生产化：AsyncMiddleware、lifecycle trait object 导出、关停预算、错误映射、流式响应、请求上下文（见 §4 P4） |
+| **M7**（P4-1 ~ P4-7，收编 P1-2 / P2-4） | ✅ 已完成 | AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具、`Lazy<T>`、tracing 日志（见 §4 P4 与下方 M7 落地结果） |
 
 M6 的落地结果（供后续对照）：
 
@@ -513,11 +513,23 @@ M6 完成了 tokio 适配的主干（共享 runtime、async Bean/钩子、`Async
 - `TestContext::builder()` 支持注册 async runner/server（内部走适配器），`#[tokio::test]` 可直接验证异步 Bean 行为，无需手工构造 `BeanDefinition`；
 - README「异步支持」章节补 `#[tokio::test]` + `TestContext` 模板。
 
-**既有项收编**：P1-2 `Lazy<T>`（async 侧用 tokio `OnceCell` 保证跨 await 安全初始化）与 P2-4 的 tracing 日志部分纳入 M7 一并实施（排最后）。YAML 配置与 `spring.profiles.active` 自动驱动仍留待后续里程碑。
+**既有项收编**：P1-2 `Lazy<T>`（实现采用 `std::sync::OnceLock`：填充同步完成于 refresh 末尾，跨 `.await` 读取无需额外原语）与 P2-4 的 tracing 日志部分已随 M7 一并实施。YAML 配置与 `spring.profiles.active` 自动驱动仍留待后续里程碑。
 
 **建议实施顺序**：P4-2 → P4-1 → P4-3（M6 收尾）→ P4-4 → P4-6 → P4-5（Web 生产化）→ P4-7 → P1-2 / P2-4。
 
 **验收汇总**：async 链路全速化（无桥接开销）；故障注入下关停按时完成；错误映射与请求上下文有 demo + 测试；全程回归 `cargo test --workspace` 与 web-demo curl 场景；现有示例重新生成零 diff。
+
+**M7 落地结果**：
+
+- `spring-web` 新增 `AsyncMiddleware` / `AsyncNext`，`RouteDef` 中间件升级为 `MiddlewareLayer { Sync, Async }`；async handler + 全异步链在事件循环原生 await，混合链回退阻塞池。codegen 按中间件 Bean 实现的 trait 自动分派 `.with_middleware` / `.with_async_middleware`。
+- `#[bean]` 支持 lifecycle trait object 返回（`Arc<dyn Server>` / `AsyncServer` / `Runner` / `AsyncRunner` 白名单，其余仍 `E0411`）。实例以 sized 包装 `Arc<Arc<dyn T>>` 存储（`Any` downcast 要求 `Sized`），caster 解包并按需包适配器；注入表达式与访问器同形。
+- 优雅关停阶段化：`Server`/`AsyncServer::drain_timeout()` + builder 级 `drain_timeout()` 兜底；shutdown 重排为 cancel → 逐个 stop → 每 Server 独立 drain 等待（超时记 `shutdown_timeout` 事件并放弃该线程）→ join → 逆序销毁。axum 适配器在预算到期后强制断开，`HttpServerProperties` 增加 `spring.http.server.drain-timeout-ms`。
+- `spring_web::ErrorEncoder`：以 `Option<Arc<dyn ErrorEncoder>>` 注入 server starter；缺省保持 500 JSON。
+- `Request` 扩展存储（`set_extension` / `extension::<T>()` / `with_extension` / `remove_extension`），中间件 → handler 请求级数据传递不改签名；Clone 共享扩展值。
+- 流式响应：`Response::stream(status, BodyStream)`（`Stream<Item = SpringResult<Vec<u8>>>`），仅 async 路由；axum 直通 `Body::from_stream`。集成测试覆盖分块顺序、客户端断开与 drain 预算内的关停中断。
+- `TestContext::builder()` 支持 `runner` / `async_runner` / `server` / `async_server`（内部走适配器），`TestContext::run_runners()` 执行 runner 阶段；`#[tokio::test(flavor = "multi_thread")]` 模板入 README。
+- `spring::Lazy<T>`（新增 `lazy.rs`）：注入点 `Lazy<dyn Trait>` / `Lazy<Struct>`，生成代码以 `ctx.defer_fill` 登记填充步骤，refresh 末尾统一执行；lazy 边不进创建图（`Bean.lazy_dependencies`），全 lazy 环不再报 `E0230`；prototype 上的 lazy 注入报 `E0215`。hello-spring 新增 A↔B 双向 lazy 示例并在 runner 阶段校验装配。
+- `tracing` feature（`spring-core` 可选依赖，`spring` 透传）：`logging_from_env()` 在容器初始化前安装 `RUST_LOG` subscriber；EventBus 事件镜像到 tracing（`*_failed` → error、`shutdown_timeout` → warn，其余 info）。未启用时零额外依赖、行为不变。
 
 ---
 
@@ -545,7 +557,7 @@ M6 完成了 tokio 适配的主干（共享 runtime、async Bean/钩子、`Async
 | M4 | P2-1 条件装配 | 多环境 / 按需启用的基础（完成后 P2-2 可能不再需要） |
 | M5 | P2-3、P2-4、P3-1 | 配置体系与诊断体验 |
 | M6 | 异步 tokio 适配（见实施进度 M6 落地结果） | 共享 async runtime、async Bean/钩子、`AsyncRunner`/`AsyncServer`、异步 handler、`AppContext` 异步等待 |
-| M7 | P4-1 ~ P4-7（收编 P1-2、P2-4 日志） | 异步收尾与 Web 生产化：AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具 |
+| M7 | P4-1 ~ P4-7（收编 P1-2、P2-4 日志） | ✅ 异步收尾与 Web 生产化：AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具、`Lazy<T>`、tracing 日志 |
 
 **关键耦合点**：P2-1 的条件裁剪必须插在 `refresh` 之前，而 P0-3 的 Ready 屏障要求 refresh 之后才开放端口。因此建议 P0 阶段就把 `start()` 重排成显式阶段机，后续 P2-1 只是向 `resolve` 阶段插入一步，不必再改主流程。
 

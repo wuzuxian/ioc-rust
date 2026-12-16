@@ -10,5 +10,9 @@ description = "Axum adapter starter for spring-web: serves a spring-web RouteTab
 spring = { path = "../spring" }
 spring-web = { path = "../spring-web" }
 axum.workspace = true
+futures-core.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+futures-core.workspace = true
