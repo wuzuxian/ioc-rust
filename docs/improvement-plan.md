@@ -15,9 +15,10 @@
 | **M2**（P1-1、P1-3、P1-5） | ✅ 已完成 | 集合注入、构造器参数配置注入、程序化配置与测试覆盖 |
 | **M3**（P1-4） | ✅ 已完成 | `#[bean]` 工厂方法 |
 | **M4**（P2-1） | ✅ 已完成 | 条件装配 |
-| **M5**（P2-3、P2-4、P3-1） | ✅ 已完成 | 配置体系、Banner、装配决策报告（日志与 YAML 留作后续） |
+| **M5**（P2-3、P2-4、P3-1） | ✅ 已完成 | 配置体系、Banner、装配决策报告（日志于 M7、YAML 与 profiles.active 于 M8 收编） |
 | **M6**（异步 tokio 适配） | ✅ 已完成 | 共享 async runtime、async Bean 工厂/钩子、`AsyncRunner`/`AsyncServer`、异步 Web handler、`AppContext` 异步等待 |
 | **M7**（P4-1 ~ P4-7，收编 P1-2 / P2-4） | ✅ 已完成 | AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具、`Lazy<T>`、tracing 日志（见 §4 P4 与下方 M7 落地结果） |
+| **M8**（P5-1 ~ P5-3，关闭 P3-2） | 📋 规划 | 配置与可观测性收尾：结构化事件字段 + `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动（见 §4 P5） |
 
 M6 的落地结果（供后续对照）：
 
@@ -33,7 +34,7 @@ M5 的落地结果（供后续对照）：
 - 配置：`Config::load_dir` / `apply_imports` / `with_cli_args` / `merge_config`；`read_config_file` 按扩展名分派 TOML、JSON、properties；`properties_to_json` 支持 `=`/`:`、引号与注释。
 - 应用层：`config_dir()`、`profiles()`、`banner()`；`load_config` 按 Property < 文件 < Profile < import < 环境变量 < `-D` 的次序叠加。
 - 装配报告：`resolve` 记录 `WiringDecision`（owner、注入点、期望类型、候选、选中、原因），`cargo spring generate --report <file>` 输出 Markdown，示例产物见 `examples/hello-spring/docs/wiring-report.md`。
-- 未做：YAML 格式（需要新依赖）、`tracing` 日志接入、`spring.profiles.active` 自动驱动 profile（现在 profile 由 `profiles()` 传入，`on_profile` 读配置键）。
+- 未做：YAML 格式、`tracing` 日志接入、`spring.profiles.active` 自动驱动 profile（现在 profile 由 `profiles()` 传入，`on_profile` 读配置键）。**后续归属**：tracing 已于 M7 收编；YAML 与 profiles.active 已于 M8 收编（见 §4 P5）。
 - 测试：`crates/spring-core/tests/config_layers.rs`（8 项）+ `crates/spring-codegen/tests/generate.rs` 新增 2 项报告测试。
 
 M4 的落地结果（供后续对照）：
@@ -455,7 +456,7 @@ pub struct RedisService { ... }
 
 **验收**：报告可读且覆盖全部 Bean；测试断言格式稳定。
 
-#### P3-2 结构化事件字段（S）
+#### P3-2 结构化事件字段（S）— 已收编进 M8（见 §4 P5）
 
 `BeanEvent` 增加 `owner` / `candidates` / `selected` 等可选字段，Dashboard 支持"为什么选中这个 Bean"筛选。
 
@@ -533,6 +534,42 @@ M6 完成了 tokio 适配的主干（共享 runtime、async Bean/钩子、`Async
 
 ---
 
+### P5：配置与可观测性收尾（M8）
+
+P2（配置体系）与 P3（可观测性）章节的三个遗留小项一次收尾。全部为 S 级，互相独立；完成后 P2 / P3 章节关闭，计划主干只剩 §5 的"不跟进"与异步 AOP（留作 M9 候选，动手前先出设计文档）。
+
+#### P5-1 P3-2 结构化事件字段与 `/api/wiring`（S）
+
+- 现状：`BeanEvent` 只有 `kind` / `bean` / `message` 等通用字段；装配决策固化在构建期产物 `beans.json` 里，运行期 Dashboard 无法回答"为什么选中这个 Bean"。M7 已把 `WiringDecision` 结构化（`owner` / `site` / `requested` / `candidates` / `selected` / `reason`），但只进了报告，没进运行时。
+- 方案：
+  - `BeanDefinition` 增加 `wiring: Vec<WiringInfo>` 元数据（`WiringInfo` 与 `WiringDecision` 同形），`emit.rs` 从 resolve 的决策表直接产出到定义 builder（对齐现有 `AdviceInfo` 的进法）；库 Bean 经 `beans.json` 导出时带上自己的 wiring。
+  - `BeanEvent` 增加 `owner: Option<String>`、`candidates: Vec<String>`、`selected: Vec<String>` 可选字段（serde `skip_serializing_if` 保持旧载荷形状）；`bean_created` 事件从定义的 wiring 填充，tracing 桥接透传。
+  - Dashboard 新增 `GET /api/wiring` 返回全部决策；`/api/beans` 每条目附 wiring 摘要。
+- 涉及文件：`crates/spring-core/src/bean.rs`（`WiringInfo` + builder）、`event.rs`（字段）、`dashboard.rs`（端点）、`crates/spring-codegen/src/{emit,resolve,metadata}.rs`（产出与导出）。
+- 验收：codegen 测试断言定义携带 wiring 元数据；dashboard 集成测试 `curl /api/wiring` 看到候选集与原因；事件流断言 `bean_created` 带 `selected`。
+
+#### P5-2 YAML 配置支持（S）
+
+- 现状：`Config::merge_file` / `load_dir` 只认 `.toml` / `.json` / `.properties`；`application.yaml` 与 `conf/app.yaml` 被忽略。D2 目标（yaml）是配置体系最后一块。
+- 方案：workspace 增加 `serde_yaml = "0.9"`；`spring-core` 增加 `yaml` feature（默认关，透传 `spring = { features = ["yaml", "tracing"] }`）。启用后 `merge_file` 识别 `.yaml` / `.yml`，`load_dir` 的格式探测列表动态加入 YAML；未启用时遇到 YAML 文件报带指引的错误（"YAML support requires the `spring` `yaml` feature"），而不是静默跳过。示例默认不启用，README「配置」章节补说明。
+- 涉及文件：`Cargo.toml`（workspace 依赖）、`crates/spring-core/{Cargo.toml,src/config.rs}`、`crates/spring/Cargo.toml`（透传 feature）、`app.rs`（Convention 回退列表）。
+- 验收：feature 开启后 `conf/app.yaml` + `app-dev.yaml` 分层覆盖测试通过；未开启时错误信息含指引；默认构建零新依赖（`cargo metadata` 核对）。
+
+#### P5-3 `spring.profiles.active` 自动驱动（S）
+
+- 现状：激活 profile 只能由 builder `profiles()` / `profile()` 硬传；配置文件里写 `spring.profiles.active = "dev"` 不生效，`on_profile` 条件与 profile 文件名都不响应。与 Spring 语义（配置声明 profile）不一致。
+- 方案：`SpringApplication::load_config` 改两遍加载——第一遍读基础层（`property()` 默认、基础文件、`spring.config.import`），取出 `spring.profiles.active`（逗号分隔）；与 builder 传入的 profiles 合并（builder 优先，仅追加缺失项），第二遍按合并后的 profile 集加载 `app-{profile}.*` 与 profile 层覆盖，最后 env / CLI 层不变。`SPRING_SPRING__PROFILES__ACTIVE` 环境变量因 env 层在最后而天然生效于条件求值，但不回溯 profile 文件加载（文档说明这一边界：配置层声明的 profile 才会驱动 profile 文件）。
+- 涉及文件：`crates/spring-core/src/app.rs`（`load_config` 重排）、`config.rs`（如需 `take_raw` 读取原始键）。
+- 验收：`conf/app.toml` 写 `spring.profiles.active = "dev"` 时 `app-dev.toml` 被加载且 `#[conditional(profile = "dev")]` Bean 注册（集成测试）；builder `profiles()` 仍优先；`dev`/`prod` 现有行为不变（回归 hello-spring 双 profile 场景）。
+
+**建议实施顺序**：P5-2 → P5-3（同一子系统 `load_config`/`config.rs`，连续做省一次上下文切换）→ P5-1（独立，碰 codegen 与 Dashboard）。
+
+**验收汇总**：三项各自带 feature/集成测试；全程回归 `cargo test --workspace`、示例重新生成零 diff、`cargo clippy --workspace --all-targets` 无警告；P2 / P3 章节在计划表中全部关闭。
+
+**M9 候选（不进本期）**：异步 AOP（放开 `E0030` / `W0004`，async 通知与含 async 方法的 trait 代理）。这是剩余最大的能力缺口，涉及 `aop.rs` 异步通知链与代理生成的 Future 所有权设计，必须先出设计文档再排期。生态延伸项（gRPC starter、Dashboard SSE 事件流、WebSocket、每请求 scope、`/metrics`）按需单独立项，不进主干计划。
+
+---
+
 ## 5. 明确不跟进的部分
 
 | 项 | 理由 |
@@ -558,6 +595,7 @@ M6 完成了 tokio 适配的主干（共享 runtime、async Bean/钩子、`Async
 | M5 | P2-3、P2-4、P3-1 | 配置体系与诊断体验 |
 | M6 | 异步 tokio 适配（见实施进度 M6 落地结果） | 共享 async runtime、async Bean/钩子、`AsyncRunner`/`AsyncServer`、异步 handler、`AppContext` 异步等待 |
 | M7 | P4-1 ~ P4-7（收编 P1-2、P2-4 日志） | ✅ 异步收尾与 Web 生产化：AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具、`Lazy<T>`、tracing 日志 |
+| M8 | P5-1 ~ P5-3（关闭 P3-2） | 配置与可观测性收尾：结构化事件字段与 `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动；完成后 P2/P3 全部关闭 |
 
 **关键耦合点**：P2-1 的条件裁剪必须插在 `refresh` 之前，而 P0-3 的 Ready 屏障要求 refresh 之后才开放端口。因此建议 P0 阶段就把 `start()` 重排成显式阶段机，后续 P2-1 只是向 `resolve` 阶段插入一步，不必再改主流程。
 
