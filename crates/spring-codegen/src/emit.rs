@@ -4,7 +4,7 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::LitStr;
 
-use crate::ast::{AdviceKind, Bean, ConditionSpec, Construction};
+use crate::ast::{AdviceKind, Bean, ConditionSpec, Construction, LifecycleKind};
 use crate::resolve::{AdvicePlan, ResolvedModel};
 
 pub fn render(resolved: &ResolvedModel) -> String {
@@ -34,17 +34,21 @@ pub fn render(resolved: &ResolvedModel) -> String {
         if let Some(ident) = &destroy_ident {
             lifecycle_functions.push(render_destroy(bean, ident));
         }
-        let runner_ident = bean
-            .is_runner
-            .then(|| format_ident!("__spring_runner_{index}"));
+        let runner_ident = matches!(
+            bean.lifecycle,
+            LifecycleKind::Runner | LifecycleKind::AsyncRunner
+        )
+        .then(|| format_ident!("__spring_runner_{index}"));
         if let Some(ident) = &runner_ident {
-            lifecycle_functions.push(render_lifecycle_caster(bean, ident, "Runner"));
+            lifecycle_functions.push(render_lifecycle_caster(bean, ident, bean.lifecycle));
         }
-        let server_ident = bean
-            .is_server
-            .then(|| format_ident!("__spring_server_{index}"));
+        let server_ident = matches!(
+            bean.lifecycle,
+            LifecycleKind::Server | LifecycleKind::AsyncServer
+        )
+        .then(|| format_ident!("__spring_server_{index}"));
         if let Some(ident) = &server_ident {
-            lifecycle_functions.push(render_lifecycle_caster(bean, ident, "Server"));
+            lifecycle_functions.push(render_lifecycle_caster(bean, ident, bean.lifecycle));
         }
 
         factories.push(render_factory(bean, resolved, &factory_ident));
@@ -193,11 +197,19 @@ fn render_proxy(bean: &Bean, resolved: &ResolvedModel) -> TokenStream {
     let bean_name = &bean.name;
     let destroy_passthrough = bean.pre_destroy.as_ref().map(|destroy| {
         let method = &destroy.method;
+        // The passthrough stays synchronous even for async `#[pre_destroy]`:
+        // it bridges through the framework runtime so the destroy hook and
+        // the shutdown machinery need no async variants.
+        let call = if destroy.is_async {
+            quote! { ::spring::async_rt::block_on(async { self.target.#method().await }) }
+        } else {
+            quote! { self.target.#method() }
+        };
         if destroy.returns_value {
             quote! {
                 impl #proxy {
                     fn __spring_pre_destroy(&self) -> ::spring::SpringResult<()> {
-                        self.target.#method().map_err(|error| {
+                        #call.map_err(|error| {
                             ::spring::SpringError::lifecycle(
                                 #bean_name,
                                 "destroy",
@@ -211,7 +223,7 @@ fn render_proxy(bean: &Bean, resolved: &ResolvedModel) -> TokenStream {
             quote! {
                 impl #proxy {
                     fn __spring_pre_destroy(&self) -> ::spring::SpringResult<()> {
-                        self.target.#method();
+                        #call;
                         Ok(())
                     }
                 }
@@ -509,8 +521,13 @@ fn render_destroy(bean: &Bean, ident: &Ident) -> TokenStream {
         }
         Some(destroy) if destroy.returns_value => {
             let method = &destroy.method;
+            let call = if destroy.is_async {
+                quote! { ::spring::async_rt::block_on(async { bean.#method().await }) }
+            } else {
+                quote! { bean.#method() }
+            };
             quote! {
-                if let Err(error) = bean.#method() {
+                if let Err(error) = #call {
                     return Err(::spring::SpringError::lifecycle(
                         #bean_name,
                         "destroy",
@@ -522,8 +539,13 @@ fn render_destroy(bean: &Bean, ident: &Ident) -> TokenStream {
         }
         Some(destroy) => {
             let method = &destroy.method;
+            let call = if destroy.is_async {
+                quote! { ::spring::async_rt::block_on(async { bean.#method().await }) }
+            } else {
+                quote! { bean.#method() }
+            };
             quote! {
-                bean.#method();
+                #call;
                 Ok(())
             }
         }
@@ -546,19 +568,57 @@ fn render_destroy(bean: &Bean, ident: &Ident) -> TokenStream {
     }
 }
 
-fn render_lifecycle_caster(bean: &Bean, ident: &Ident, trait_name: &str) -> TokenStream {
+fn render_lifecycle_caster(bean: &Bean, ident: &Ident, kind: LifecycleKind) -> TokenStream {
     let target = &bean.type_path;
-    let trait_ident = format_ident!("{trait_name}");
-
-    quote! {
-        fn #ident(
-            instance: &::spring::BeanInstance,
-        ) -> Option<std::sync::Arc<dyn ::spring::#trait_ident>> {
-            instance
-                .clone()
-                .downcast::<#target>()
-                .ok()
-                .map(|bean| bean as std::sync::Arc<dyn ::spring::#trait_ident>)
+    match kind {
+        LifecycleKind::Runner | LifecycleKind::Server => {
+            let trait_ident = format_ident!("{}", kind.trait_name());
+            quote! {
+                fn #ident(
+                    instance: &::spring::BeanInstance,
+                ) -> Option<std::sync::Arc<dyn ::spring::#trait_ident>> {
+                    instance
+                        .clone()
+                        .downcast::<#target>()
+                        .ok()
+                        .map(|bean| bean as std::sync::Arc<dyn ::spring::#trait_ident>)
+                }
+            }
+        }
+        LifecycleKind::AsyncRunner => {
+            quote! {
+                fn #ident(
+                    instance: &::spring::BeanInstance,
+                ) -> Option<std::sync::Arc<dyn ::spring::Runner>> {
+                    instance
+                        .clone()
+                        .downcast::<#target>()
+                        .ok()
+                        .map(|bean| {
+                            std::sync::Arc::new(::spring::AsyncRunnerAdapter::new(bean))
+                                as std::sync::Arc<dyn ::spring::Runner>
+                        })
+                }
+            }
+        }
+        LifecycleKind::AsyncServer => {
+            quote! {
+                fn #ident(
+                    instance: &::spring::BeanInstance,
+                ) -> Option<std::sync::Arc<dyn ::spring::Server>> {
+                    instance
+                        .clone()
+                        .downcast::<#target>()
+                        .ok()
+                        .map(|bean| {
+                            std::sync::Arc::new(::spring::AsyncServerAdapter::new(bean))
+                                as std::sync::Arc<dyn ::spring::Server>
+                        })
+                }
+            }
+        }
+        LifecycleKind::None => {
+            unreachable!("lifecycle casters are only rendered for lifecycle beans")
         }
     }
 }
@@ -575,9 +635,16 @@ fn render_factory(bean: &Bean, resolved: &ResolvedModel, factory_ident: &Ident) 
     let post_construct = bean.post_construct.as_ref().map(|post| {
         let method = &post.method;
         let bean_name = &bean.name;
+        // Async hooks are bridged through the framework runtime so the
+        // synchronous factory can await them.
+        let call = if post.is_async {
+            quote! { ::spring::async_rt::block_on(async { __spring_bean.#method().await }) }
+        } else {
+            quote! { __spring_bean.#method() }
+        };
         if post.returns_value {
             quote! {
-                if let Err(__spring_error) = __spring_bean.#method() {
+                if let Err(__spring_error) = #call {
                     return Err(::spring::SpringError::bean_creation(
                         #bean_name,
                         __spring_error.to_string(),
@@ -586,7 +653,7 @@ fn render_factory(bean: &Bean, resolved: &ResolvedModel, factory_ident: &Ident) 
             }
         } else {
             quote! {
-                __spring_bean.#method();
+                #call;
             }
         }
     });
@@ -672,9 +739,20 @@ fn render_construction(bean: &Bean, construction: &Construction) -> TokenStream 
                 }
             }
         }
-        Construction::Constructor { method, args } => {
+        Construction::Constructor {
+            method,
+            is_async,
+            args,
+        } => {
+            // Async constructors (`#[autowired] async fn`) are bridged with
+            // `async_rt::block_on` so the synchronous factory can await them.
+            let call = if *is_async {
+                quote! { ::spring::async_rt::block_on(async { #struct_path::#method(#(#args),*).await }) }
+            } else {
+                quote! { #struct_path::#method(#(#args),*) }
+            };
             quote! {
-                let mut __spring_bean = #struct_path::#method(#(#args),*);
+                let mut __spring_bean = #call;
             }
         }
         Construction::ConfigProperties { prefix } => {
@@ -697,15 +775,23 @@ fn render_construction(bean: &Bean, construction: &Construction) -> TokenStream 
             parent_type,
             method,
             returns_result,
+            is_async,
             args,
         } => {
             let bean_name = &bean.name;
             let parent_literal = LitStr::new(parent, Span::call_site());
+            // Async `#[bean]` methods are bridged with `async_rt::block_on`;
+            // the awaited call borrows the parent only inside the future.
+            let invoke = if *is_async {
+                quote! { ::spring::async_rt::block_on(async { __spring_parent.#method(#(#args),*).await }) }
+            } else {
+                quote! { __spring_parent.#method(#(#args),*) }
+            };
             if *returns_result {
                 quote! {
                     let __spring_parent: std::sync::Arc<#parent_type> =
                         ctx.require(#parent_literal)?;
-                    let __spring_bean = match __spring_parent.#method(#(#args),*) {
+                    let __spring_bean = match #invoke {
                         Ok(__spring_bean) => __spring_bean,
                         Err(__spring_error) => {
                             return Err(::spring::SpringError::bean_creation(
@@ -719,7 +805,7 @@ fn render_construction(bean: &Bean, construction: &Construction) -> TokenStream 
                 quote! {
                     let __spring_parent: std::sync::Arc<#parent_type> =
                         ctx.require(#parent_literal)?;
-                    let __spring_bean = __spring_parent.#method(#(#args),*);
+                    let __spring_bean = #invoke;
                 }
             }
         }

@@ -8,5 +8,6 @@ description = "Transport-agnostic MVC abstractions (request/response, routes, mi
 
 [dependencies]
 spring = { path = "../spring" }
+async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

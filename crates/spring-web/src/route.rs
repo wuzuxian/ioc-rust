@@ -3,9 +3,18 @@
 
 use std::sync::Arc;
 
-use crate::handler::Handler;
+use crate::handler::{handler_fn, AsyncHandler, Handler};
 use crate::http::HttpMethod;
 use crate::middleware::Middleware;
+
+/// What serves a route. Synchronous handlers are executed off the adapter's
+/// event loop (bridging an async tail with [`spring::async_rt::block_on`]
+/// when sync middleware wraps one); async handlers are awaited natively.
+#[derive(Clone)]
+pub enum RouteHandler {
+    Sync(Arc<dyn Handler>),
+    Async(Arc<dyn AsyncHandler>),
+}
 
 /// One declared endpoint: verb + path template + handler plus the ordered
 /// middleware chain wrapping it.
@@ -15,13 +24,29 @@ pub struct RouteDef {
     /// Path template starting with `/`; parameters use `{name}` segments,
     /// e.g. `/users/{id}`.
     pub path: String,
-    pub handler: Arc<dyn Handler>,
+    pub handler: RouteHandler,
     /// Ordered so the first entry runs outermost.
     pub middlewares: Vec<Arc<dyn Middleware>>,
 }
 
 impl RouteDef {
     pub fn new(method: HttpMethod, path: impl Into<String>, handler: Arc<dyn Handler>) -> Self {
+        Self::with_route_handler(method, path, RouteHandler::Sync(handler))
+    }
+
+    pub fn new_async(
+        method: HttpMethod,
+        path: impl Into<String>,
+        handler: Arc<dyn AsyncHandler>,
+    ) -> Self {
+        Self::with_route_handler(method, path, RouteHandler::Async(handler))
+    }
+
+    fn with_route_handler(
+        method: HttpMethod,
+        path: impl Into<String>,
+        handler: RouteHandler,
+    ) -> Self {
         Self {
             method,
             path: path.into(),
@@ -30,18 +55,55 @@ impl RouteDef {
         }
     }
 
+    /// True when this route can be awaited natively on the event loop: an
+    /// async handler with no sync middleware in front of it.
+    pub fn is_async_native(&self) -> bool {
+        matches!(self.handler, RouteHandler::Async(_)) && self.middlewares.is_empty()
+    }
+
     /// Applies the middleware chain (first entry outermost) and then the
-    /// handler. Adapters call this once per request, off their event loop.
+    /// handler. This is the *blocking* entry point: an async handler tail is
+    /// bridged with [`spring::async_rt::block_on`], so callers must run it off
+    /// their event loop (e.g. `spawn_blocking`). Async-native routes should
+    /// use [`RouteDef::execute_async`] instead.
     pub fn execute(
         &self,
         request: crate::http::Request,
     ) -> spring::SpringResult<crate::http::Response> {
+        let handler: Arc<dyn Handler> = match &self.handler {
+            RouteHandler::Sync(handler) => handler.clone(),
+            RouteHandler::Async(handler) => {
+                // Sync middleware needs a synchronous `next`; bridge the async
+                // tail through the framework runtime.
+                let handler = handler.clone();
+                handler_fn(move |request| spring::async_rt::block_on(handler.handle(request)))
+            }
+        };
         if self.middlewares.is_empty() {
-            return self.handler.handle(request);
+            return handler.handle(request);
         }
-        let handler = self.handler.clone();
         let next = crate::middleware::chain(&self.middlewares, handler);
         next(request)
+    }
+
+    /// Native async entry point: awaits the handler on the caller's executor.
+    /// For routes that are not [`RouteDef::is_async_native`] this falls back
+    /// to the blocking [`RouteDef::execute`] on the framework runtime.
+    pub fn execute_async(
+        &self,
+        request: crate::http::Request,
+    ) -> spring::async_rt::BoxFuture<'static, spring::SpringResult<crate::http::Response>> {
+        match &self.handler {
+            RouteHandler::Async(handler) if self.middlewares.is_empty() => {
+                let handler = handler.clone();
+                // Move the Arc into the future so it outlives this function.
+                Box::pin(async move { handler.handle(request).await })
+            }
+            _ => {
+                let route = self.clone();
+                Box::pin(async move { route.execute(request) })
+            }
+        }
     }
 
     pub fn with_middleware(mut self, middleware: Arc<dyn Middleware>) -> Self {
@@ -75,6 +137,34 @@ impl RouteDef {
 
     pub fn options(path: impl Into<String>, handler: Arc<dyn Handler>) -> Self {
         Self::new(HttpMethod::Options, path, handler)
+    }
+
+    pub fn get_async(path: impl Into<String>, handler: Arc<dyn AsyncHandler>) -> Self {
+        Self::new_async(HttpMethod::Get, path, handler)
+    }
+
+    pub fn post_async(path: impl Into<String>, handler: Arc<dyn AsyncHandler>) -> Self {
+        Self::new_async(HttpMethod::Post, path, handler)
+    }
+
+    pub fn put_async(path: impl Into<String>, handler: Arc<dyn AsyncHandler>) -> Self {
+        Self::new_async(HttpMethod::Put, path, handler)
+    }
+
+    pub fn delete_async(path: impl Into<String>, handler: Arc<dyn AsyncHandler>) -> Self {
+        Self::new_async(HttpMethod::Delete, path, handler)
+    }
+
+    pub fn patch_async(path: impl Into<String>, handler: Arc<dyn AsyncHandler>) -> Self {
+        Self::new_async(HttpMethod::Patch, path, handler)
+    }
+
+    pub fn head_async(path: impl Into<String>, handler: Arc<dyn AsyncHandler>) -> Self {
+        Self::new_async(HttpMethod::Head, path, handler)
+    }
+
+    pub fn options_async(path: impl Into<String>, handler: Arc<dyn AsyncHandler>) -> Self {
+        Self::new_async(HttpMethod::Options, path, handler)
     }
 }
 
@@ -176,7 +266,10 @@ pub fn validate_path(path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::handler::handler_fn;
+    use crate::http::Request;
     use spring::SpringResult;
+
+    use crate::http::Response;
 
     fn ok_handler() -> Arc<dyn Handler> {
         handler_fn(|_request| -> SpringResult<_> { Ok(crate::Response::text(200, "ok")) })
@@ -210,5 +303,41 @@ mod tests {
         assert!(validate_path("/users/{}").is_err());
         assert!(validate_path("/users/{a{b}}").is_err());
         assert!(validate_path("/users/{bad name}").is_err());
+    }
+
+    async fn async_echo(request: Request) -> SpringResult<Response> {
+        Ok(Response::text(200, format!("async {}", request.path)))
+    }
+
+    #[test]
+    fn async_routes_execute_and_report_native() {
+        let route = RouteDef::get_async("/async/ping", crate::async_handler_fn(async_echo));
+        assert!(route.is_async_native());
+        let response = spring::async_rt::block_on(async {
+            route
+                .execute_async(Request::new(HttpMethod::Get, "/async/ping"))
+                .await
+        })
+        .unwrap();
+        assert_eq!(response.body_string(), "async /async/ping");
+
+        // The blocking entry bridges the async tail.
+        let response = route
+            .execute(Request::new(HttpMethod::Get, "/async/ping"))
+            .unwrap();
+        assert_eq!(response.body_string(), "async /async/ping");
+    }
+
+    #[test]
+    fn sync_routes_are_not_async_native() {
+        let route = RouteDef::get("/ping", ok_handler());
+        assert!(!route.is_async_native());
+        let response = spring::async_rt::block_on(async {
+            route
+                .execute_async(Request::new(HttpMethod::Get, "/ping"))
+                .await
+        })
+        .unwrap();
+        assert_eq!(response.body_string(), "ok");
     }
 }

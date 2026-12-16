@@ -10,6 +10,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
+use tokio::sync::watch;
+
 use crate::bean::BeanDefinition;
 use crate::{Container, SpringResult};
 
@@ -28,6 +31,9 @@ pub(crate) struct AppContextInner {
     started_at_ms: u64,
     state: Mutex<ContextState>,
     condition: Condvar,
+    /// Async mirror of `state.cancelled`; async code awaits this instead of
+    /// blocking on the condvar.
+    cancelled_watch: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -43,6 +49,7 @@ impl AppContext {
                 started_at_ms: now_ms(),
                 state: Mutex::new(ContextState::default()),
                 condition: Condvar::new(),
+                cancelled_watch: watch::channel(false).0,
             }),
         }
     }
@@ -61,6 +68,8 @@ impl AppContext {
         state.reason = reason;
         drop(state);
         self.inner.condition.notify_all();
+        // Wake async waiters (`cancelled_async`) alongside the condvar.
+        self.inner.cancelled_watch.send_replace(true);
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -106,6 +115,41 @@ impl AppContext {
         true
     }
 
+    /// Awaits cancellation without blocking the executor thread. The async
+    /// counterpart of [`AppContext::cancelled`].
+    pub async fn cancelled_async(&self) {
+        let mut watch_rx = self.inner.cancelled_watch.subscribe();
+        while !*watch_rx.borrow_and_update() {
+            // The sender lives as long as the context, so `Err` can only mean
+            // every other handle was dropped; treat it as cancelled.
+            if watch_rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Awaits cancellation or the timeout, whichever comes first. Returns
+    /// `true` when the context was cancelled. The async counterpart of
+    /// [`AppContext::wait_timeout`].
+    pub async fn wait_timeout_async(&self, timeout: Duration) -> bool {
+        let mut watch_rx = self.inner.cancelled_watch.subscribe();
+        let deadline = Instant::now() + timeout;
+        loop {
+            if *watch_rx.borrow_and_update() {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            match tokio::time::timeout(remaining, watch_rx.changed()).await {
+                Ok(Ok(())) => continue,
+                Ok(Err(_)) => return true,
+                Err(_elapsed) => return *watch_rx.borrow_and_update(),
+            }
+        }
+    }
+
     pub fn started_at_ms(&self) -> u64 {
         self.inner.started_at_ms
     }
@@ -145,6 +189,14 @@ pub trait Runner: Send + Sync {
     fn run(&self, ctx: &AppContext) -> SpringResult<()>;
 }
 
+/// The async counterpart of [`Runner`]. Implement this trait to `.await`
+/// during start-up; the framework drives it on the shared async runtime
+/// (see [`crate::async_rt`]) through [`AsyncRunnerAdapter`].
+#[async_trait]
+pub trait AsyncRunner: Send + Sync {
+    async fn run(&self, ctx: &AppContext) -> SpringResult<()>;
+}
+
 /// A long-running service. `run` must block until the context is cancelled or
 /// the service exits, and must trigger the ready signal only after it can serve
 /// traffic.
@@ -158,6 +210,64 @@ pub trait Server: Send + Sync {
     }
 }
 
+/// The async counterpart of [`Server`]. The framework drives it on the shared
+/// async runtime through [`AsyncServerAdapter`], reusing the same ready barrier
+/// and shutdown machinery as sync servers.
+#[async_trait]
+pub trait AsyncServer: Send + Sync {
+    async fn run(&self, ctx: AppContext, ready: ReadySignal) -> SpringResult<()>;
+
+    fn stop(&self) -> SpringResult<()>;
+
+    fn name(&self) -> &str {
+        "server"
+    }
+}
+
+/// Presents an [`AsyncRunner`] as a [`Runner`] so the synchronous runner phase
+/// can execute it via [`crate::async_rt::block_on`].
+pub struct AsyncRunnerAdapter {
+    inner: Arc<dyn AsyncRunner>,
+}
+
+impl AsyncRunnerAdapter {
+    pub fn new(inner: Arc<dyn AsyncRunner>) -> Self {
+        Self { inner }
+    }
+}
+
+impl Runner for AsyncRunnerAdapter {
+    fn run(&self, ctx: &AppContext) -> SpringResult<()> {
+        crate::async_rt::block_on(self.inner.run(ctx))
+    }
+}
+
+/// Presents an [`AsyncServer`] as a [`Server`] so the synchronous server phase
+/// (dedicated thread, ready barrier, shutdown) can execute it.
+pub struct AsyncServerAdapter {
+    inner: Arc<dyn AsyncServer>,
+}
+
+impl AsyncServerAdapter {
+    pub fn new(inner: Arc<dyn AsyncServer>) -> Self {
+        Self { inner }
+    }
+}
+
+impl Server for AsyncServerAdapter {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn run(&self, ctx: AppContext, ready: ReadySignal) -> SpringResult<()> {
+        crate::async_rt::block_on(self.inner.run(ctx, ready))
+    }
+
+    fn stop(&self) -> SpringResult<()> {
+        self.inner.stop()
+    }
+}
+
 /// Barrier shared by every server: once all of them reported ready, the
 /// application finishes start-up.
 #[derive(Clone)]
@@ -168,6 +278,14 @@ pub struct ReadySignal {
 struct ReadyInner {
     state: Mutex<ReadyState>,
     condition: Condvar,
+    /// Async mirror of `released`/`aborted` for `wait_async`.
+    snapshot: watch::Sender<ReadySnapshot>,
+}
+
+#[derive(Clone, Copy)]
+struct ReadySnapshot {
+    released: bool,
+    aborted: bool,
 }
 
 struct ReadyState {
@@ -179,6 +297,10 @@ struct ReadyState {
 
 impl ReadySignal {
     pub(crate) fn new(pending: usize) -> Self {
+        let initial = ReadySnapshot {
+            released: pending == 0,
+            aborted: false,
+        };
         Self {
             inner: Arc::new(ReadyInner {
                 state: Mutex::new(ReadyState {
@@ -188,6 +310,7 @@ impl ReadySignal {
                     aborted: false,
                 }),
                 condition: Condvar::new(),
+                snapshot: watch::channel(initial).0,
             }),
         }
     }
@@ -198,14 +321,28 @@ impl ReadySignal {
         self.wait();
     }
 
+    /// Marks this server ready and awaits the barrier. The async-friendly
+    /// counterpart of [`ReadySignal::trigger_and_wait`] for
+    /// [`AsyncServer`] implementations.
+    pub async fn trigger_and_wait_async(&self) -> bool {
+        self.trigger();
+        self.wait_async().await
+    }
+
     pub fn trigger(&self) {
-        let mut state = lock(&self.inner.state);
-        state.ready = state.ready.saturating_add(1);
-        if state.ready >= state.pending {
-            state.released = true;
-        }
-        drop(state);
+        let snapshot = {
+            let mut state = lock(&self.inner.state);
+            state.ready = state.ready.saturating_add(1);
+            if state.ready >= state.pending {
+                state.released = true;
+            }
+            ReadySnapshot {
+                released: state.released,
+                aborted: state.aborted,
+            }
+        };
         self.inner.condition.notify_all();
+        self.inner.snapshot.send_replace(snapshot);
     }
 
     /// Blocks until the barrier is released. Returns `false` when a server
@@ -222,13 +359,36 @@ impl ReadySignal {
         !state.aborted
     }
 
+    /// Awaits the barrier without blocking the executor thread. Returns
+    /// `false` when a server failed to become ready.
+    pub async fn wait_async(&self) -> bool {
+        let mut snapshot_rx = self.inner.snapshot.subscribe();
+        loop {
+            let snapshot = *snapshot_rx.borrow_and_update();
+            if snapshot.released {
+                return !snapshot.aborted;
+            }
+            // The sender lives as long as the barrier, so `Err` cannot happen
+            // in practice; treat it as released to avoid a hang.
+            if snapshot_rx.changed().await.is_err() {
+                return true;
+            }
+        }
+    }
+
     /// Releases the barrier because a server failed.
     pub fn abort(&self) {
-        let mut state = lock(&self.inner.state);
-        state.aborted = true;
-        state.released = true;
-        drop(state);
+        let snapshot = {
+            let mut state = lock(&self.inner.state);
+            state.aborted = true;
+            state.released = true;
+            ReadySnapshot {
+                released: state.released,
+                aborted: state.aborted,
+            }
+        };
         self.inner.condition.notify_all();
+        self.inner.snapshot.send_replace(snapshot);
     }
 
     pub fn pending(&self) -> usize {
@@ -398,5 +558,62 @@ mod tests {
         let signal = ReadySignal::new(1);
         signal.abort();
         assert!(!signal.wait());
+    }
+
+    #[test]
+    fn cancelled_async_wakes_waiters() {
+        let ctx = AppContext::new();
+        let waiter = ctx.clone();
+        let handle = std::thread::spawn(move || {
+            crate::async_rt::block_on(async move {
+                waiter.wait_timeout_async(Duration::from_secs(5)).await
+            })
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        ctx.cancel();
+        assert!(handle.join().unwrap());
+    }
+
+    #[test]
+    fn wait_timeout_async_returns_false_without_cancel() {
+        let ctx = AppContext::new();
+        assert!(!crate::async_rt::block_on(
+            ctx.wait_timeout_async(Duration::from_millis(10))
+        ));
+        assert!(!ctx.is_cancelled());
+    }
+
+    #[test]
+    fn ready_signal_wait_async_returns_after_all_triggers() {
+        let signal = ReadySignal::new(2);
+        let waiter = signal.clone();
+        let handle = std::thread::spawn(move || {
+            crate::async_rt::block_on(async move {
+                waiter.trigger();
+                waiter.wait_async().await
+            })
+        });
+        signal.trigger();
+        assert!(handle.join().unwrap());
+        assert!(signal.is_released());
+    }
+
+    #[test]
+    fn async_runner_adapter_executes_on_block_on() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Recording {
+            ran: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl AsyncRunner for Recording {
+            async fn run(&self, _ctx: &AppContext) -> SpringResult<()> {
+                self.ran.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        let ran = Arc::new(AtomicUsize::new(0));
+        let adapter = AsyncRunnerAdapter::new(Arc::new(Recording { ran: ran.clone() }));
+        adapter.run(&AppContext::new()).unwrap();
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
     }
 }

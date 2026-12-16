@@ -157,10 +157,10 @@ impl GreetingAnnouncer {
 
 | 注解 | 约束 |
 | --- | --- |
-| `#[autowired]` | 方法不能有 `self`、泛型或 async；方法需 `pub`/`pub(crate)`；参数目前只支持 Bean 依赖，不支持配置值 |
-| `#[post_construct]` | `&self` 或 `&mut self`，无其他参数；可返回 `()`，或返回带 `Display` 错误的 `Result` |
-| `#[pre_destroy]` | 目前不执行；扫描时给出警告。需要清理逻辑时请实现 `Drop` |
-| `#[bean(name/scope/lazy/primary/server)]` | `#[configuration]` 类上的工厂方法，导出子 Bean（默认 Bean 名 = 方法名驼峰）；`server` 标志为返回类型挂 `spring::Server` hook，要求单例且类型真的实现 `Server`（返回类型建议写全路径） |
+| `#[autowired]` | 方法不能有 `self` 或泛型；**支持 `async fn`**（生成代码用 `async_rt::block_on` 桥接）；方法需 `pub`/`pub(crate)`；参数目前只支持 Bean 依赖，不支持配置值 |
+| `#[post_construct]` | `&self` 或 `&mut self`，无其他参数；可返回 `()`，或返回带 `Display` 错误的 `Result`；支持 `async fn` |
+| `#[pre_destroy]` | 目前不执行；扫描时给出警告。需要清理逻辑时请实现 `Drop`；签名支持 `async fn`（与 `#[post_construct]` 同规则） |
+| `#[bean(name/scope/lazy/primary/server)]` | `#[configuration]` 类上的工厂方法，导出子 Bean（默认 Bean 名 = 方法名驼峰）；**支持 `async fn`**；`server` 标志为返回类型挂 `spring::Server` hook，要求单例且类型真的实现 `Server`（返回类型建议写全路径） |
 
 同一 Bean 只能有一个 `#[autowired]` 和一个 `#[post_construct]`。
 
@@ -291,7 +291,7 @@ impl WebConfig {
 }
 ```
 
-生命周期：Bean 创建时绑定端口（占用即快速失败）→ 全部 Server 就绪（Ready 屏障）后放流量 → 关闭时优先排空在途请求（对齐 `AppContext` 取消与 `Server::stop`）。handler 调用运行在阻塞线程池上，不会拖垮引擎事件循环；handler 返回 `Err` 时适配层统一转成 500 JSON（`{"error": ...}`），需要精确状态码时直接返回 `Response::error(4xx, ...)`。完整可运行示例见 `examples/web-demo`。
+生命周期：Bean 创建时绑定端口（占用即快速失败）→ 全部 Server 就绪（Ready 屏障）后放流量 → 关闭时优先排空在途请求（对齐 `AppContext` 取消与 `Server::stop`）。路由执行共享框架异步 runtime：`async fn` handler 原生跑在事件循环上（生成 `RouteDef::*_async` 注册），同步 handler 运行在阻塞线程池，不会拖垮引擎事件循环；handler 返回 `Err` 时适配层统一转成 500 JSON（`{"error": ...}`），需要精确状态码时直接返回 `Response::error(4xx, ...)`。完整可运行示例见 `examples/web-demo`（含 `#[get("/async/users/{id}")]` 异步路由）。
 
 ---
 
@@ -1245,7 +1245,7 @@ src/beans.rs:12:16: error[E0221]: bean `greetingService` requires a bean impleme
 | `E0430` | 路由注解出现在非 `#[controller]` Bean 的方法上 |
 | `E0431` | 路径模板非法（不以 `/` 开头、参数名非法、占位符未闭合/嵌套） |
 | `E0432` | 跨 controller 的 `verb + path` 重复 |
-| `E0433` | handler 签名非法（可见性、`&self` + 单个 `Request`、返回 `SpringResult<Response>`、无泛型/async） |
+| `E0433` | handler 签名非法（可见性、`&self` + 单个 `Request`、返回 `SpringResult<Response>`、无泛型；`async fn` 允许） |
 | `E0434` | 路由引用的中间件 Bean 不存在或未实现 `spring_web::Middleware` |
 | `E0435` | 同一方法挂了两个路由注解 |
 | `W0004` | trait 不能用于 AOP 代理 |

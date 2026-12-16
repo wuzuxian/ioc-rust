@@ -1620,3 +1620,268 @@ impl WebConfig {
         "{code}"
     );
 }
+
+#[test]
+fn async_bean_method_bridges_with_block_on() {
+    let source = r#"
+use spring::prelude::*;
+
+pub struct RemoteClient;
+
+#[configuration]
+pub struct RemoteConfig;
+
+impl RemoteConfig {
+    #[bean]
+    pub(crate) async fn remote_client(&self) -> SpringResult<Arc<RemoteClient>> {
+        Ok(Arc::new(RemoteClient))
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("generated code"));
+    assert!(
+        code.contains("::spring::async_rt::block_on(async{__spring_parent.remote_client().await})"),
+        "{code}"
+    );
+}
+
+#[test]
+fn async_autowired_constructor_bridges_with_block_on() {
+    let source = r#"
+use spring::prelude::*;
+
+#[component]
+pub struct Client {
+    pub(crate) connected: bool,
+}
+
+impl Client {
+    #[autowired]
+    pub(crate) async fn new() -> Self {
+        Self { connected: true }
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("generated code"));
+    assert!(
+        code.contains("::spring::async_rt::block_on(async{crate::beans::Client::new().await})"),
+        "{code}"
+    );
+}
+
+#[test]
+fn async_route_uses_async_handler_registration() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct EchoController;
+
+impl EchoController {
+    #[get("/async/echo")]
+    pub async fn echo(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+
+    #[get("/sync/echo")]
+    pub fn echo_sync(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("generated code"));
+    assert!(
+        code.contains("RouteDef::get_async(\"/async/echo\","),
+        "{code}"
+    );
+    assert!(code.contains("::spring_web::async_handler_fn("), "{code}");
+    // The async closure must move an owned controller handle into the future.
+    assert!(
+        code.contains("asyncmove{__spring_controller.echo(__spring_request).await}"),
+        "{code}"
+    );
+    assert!(code.contains("RouteDef::get(\"/sync/echo\","), "{code}");
+    assert!(
+        !code.contains("RouteDef::get_async(\"/sync/echo\","),
+        "{code}"
+    );
+}
+
+#[test]
+fn async_runner_impl_becomes_runner_bean_with_adapter() {
+    let source = r#"
+use spring::prelude::*;
+use async_trait::async_trait;
+
+#[service]
+pub struct Warmup;
+
+#[async_trait]
+impl AsyncRunner for Warmup {
+    async fn run(&self, _ctx: &AppContext) -> SpringResult<()> {
+        Ok(())
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("generated code"));
+    assert!(code.contains("builder.runner(__spring_runner_"), "{code}");
+    assert!(
+        code.contains("::spring::AsyncRunnerAdapter::new(bean)"),
+        "{code}"
+    );
+}
+
+#[test]
+fn async_server_impl_becomes_server_bean_with_adapter() {
+    let source = r#"
+use spring::prelude::*;
+use async_trait::async_trait;
+
+#[service]
+pub struct GrpcServer;
+
+#[async_trait]
+impl AsyncServer for GrpcServer {
+    async fn run(&self, _ctx: AppContext, _ready: ReadySignal) -> SpringResult<()> {
+        Ok(())
+    }
+
+    fn stop(&self) -> SpringResult<()> {
+        Ok(())
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("generated code"));
+    assert!(code.contains("builder.server(__spring_server_"), "{code}");
+    assert!(
+        code.contains("::spring::AsyncServerAdapter::new(bean)"),
+        "{code}"
+    );
+}
+
+#[test]
+fn async_post_construct_and_pre_destroy_bridge_with_block_on() {
+    let source = r#"
+use spring::prelude::*;
+
+#[service]
+pub struct WarmedBean;
+
+impl WarmedBean {
+    #[post_construct]
+    pub(crate) async fn warm_up(&self) -> SpringResult<()> {
+        Ok(())
+    }
+
+    #[pre_destroy]
+    pub(crate) async fn cool_down(&self) -> SpringResult<()> {
+        Ok(())
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(!outcome.has_errors(), "{:#?}", outcome.diagnostics);
+    let code = compact(&outcome.code.expect("generated code"));
+    assert!(
+        code.contains("::spring::async_rt::block_on(async{__spring_bean.warm_up().await})"),
+        "{code}"
+    );
+    assert!(
+        code.contains("::spring::async_rt::block_on(async{bean.cool_down().await})"),
+        "{code}"
+    );
+}
+
+#[test]
+fn generic_bean_method_is_still_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+pub struct Wrapper<T> {
+    pub(crate) inner: T,
+}
+
+#[configuration]
+pub struct Config;
+
+impl Config {
+    #[bean]
+    pub(crate) fn make<T>(&self) -> Arc<Wrapper<T>> {
+        unreachable!()
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert_error(&outcome, "E0410");
+}
+
+#[test]
+fn generic_route_handler_is_still_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct EchoController;
+
+impl EchoController {
+    #[get("/echo")]
+    pub fn echo<T>(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert_error(&outcome, "E0433");
+}
+
+#[test]
+fn async_advice_is_still_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+pub trait Greeting: Send + Sync {
+    fn greet(&self) -> SpringResult<String>;
+}
+
+#[service(name = "greeter")]
+pub struct GreetingImpl;
+
+impl Greeting for GreetingImpl {
+    fn greet(&self) -> SpringResult<String> {
+        Ok("hi".to_string())
+    }
+}
+
+#[aspect]
+pub struct LoggingAspect;
+
+impl LoggingAspect {
+    #[before("Greeting.greet")]
+    pub(crate) async fn before(&self, _jp: &JoinPoint) {}
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert_error(&outcome, "E0030");
+}

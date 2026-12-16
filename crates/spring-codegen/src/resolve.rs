@@ -252,8 +252,28 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
                     .with_middleware(std::sync::Arc::clone(&#var))
                 });
             }
-            route_calls.push(quote! {
-                __spring_routes = __spring_routes.route(
+            let registration = if route.is_async {
+                let verb = format_ident!("{verb}_async");
+                // The returned future must own its controller handle, so the
+                // closure clones the Arc into an `async move` block.
+                quote! {
+                    ::spring_web::RouteDef::#verb(
+                        #path_literal,
+                        ::spring_web::async_handler_fn({
+                            let __spring_controller = std::sync::Arc::clone(&__spring_controller);
+                            move |__spring_request| {
+                                let __spring_controller =
+                                    std::sync::Arc::clone(&__spring_controller);
+                                async move {
+                                    __spring_controller.#handler(__spring_request).await
+                                }
+                            }
+                        }),
+                    )
+                }
+            } else {
+                let verb = format_ident!("{verb}");
+                quote! {
                     ::spring_web::RouteDef::#verb(
                         #path_literal,
                         ::spring_web::handler_fn({
@@ -263,6 +283,11 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
                             }
                         }),
                     )
+                }
+            };
+            route_calls.push(quote! {
+                __spring_routes = __spring_routes.route(
+                    #registration
                     #(#with_middleware)*
                 );
             });
@@ -300,8 +325,7 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
         pre_destroy: None,
         factory_method: None,
         condition: None,
-        is_runner: false,
-        is_server: false,
+        lifecycle: crate::ast::LifecycleKind::None,
         config_properties: None,
         traits: Vec::new(),
         advice_methods: Vec::new(),
@@ -322,16 +346,17 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
 }
 
 fn validate_lifecycle_beans(model: &mut Model) {
+    use crate::ast::LifecycleKind;
     let mut diagnostics = Vec::new();
     for bean in &model.beans {
-        if !bean.is_runner && !bean.is_server {
+        if bean.lifecycle == LifecycleKind::None {
             continue;
         }
-        let (code, trait_name) = if bean.is_runner {
-            ("E0402", "Runner")
-        } else {
-            ("E0403", "Server")
+        let code = match bean.lifecycle {
+            LifecycleKind::Runner | LifecycleKind::AsyncRunner => "E0402",
+            _ => "E0403",
         };
+        let trait_name = bean.lifecycle.trait_name();
         if bean.proxied {
             diagnostics.push(
                 Diagnostic::error(
@@ -1112,11 +1137,13 @@ impl<'a> DependencyResolver<'a> {
                     parent_type,
                     method: constructor.method.clone(),
                     returns_result: factory.returns_result,
+                    is_async: constructor.is_async,
                     args,
                 }
             } else {
                 Construction::Constructor {
                     method: constructor.method.clone(),
+                    is_async: constructor.is_async,
                     args,
                 }
             }

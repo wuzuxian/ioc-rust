@@ -5,6 +5,7 @@
 
 pub mod aop;
 mod app;
+pub mod async_rt;
 pub mod bean;
 pub mod condition;
 pub mod config;
@@ -16,6 +17,7 @@ pub mod lifecycle;
 pub mod testing;
 
 pub use app::{SpringApplication, StartedApplication};
+pub use async_rt::BoxFuture;
 pub use bean::{AdviceInfo, BeanDefinition, BeanInstance, BeanRole, Scope};
 pub use condition::{
     all, any, not, on_bean, on_missing_bean, on_profile, on_property, on_single_bean, when,
@@ -26,12 +28,16 @@ pub use container::Container;
 pub use dashboard::{DashboardHandle, DashboardOptions, DashboardServer};
 pub use error::{SpringError, SpringResult};
 pub use event::{BeanEvent, EventBus};
-pub use lifecycle::{builtin_definitions, AppContext, ReadySignal, Runner, Server};
+pub use lifecycle::{
+    builtin_definitions, AppContext, AsyncRunner, AsyncRunnerAdapter, AsyncServer,
+    AsyncServerAdapter, ReadySignal, Runner, Server,
+};
 pub use testing::TestContext;
 
 /// The generated code walks [`spring::prelude`] so users only need one import.
 pub mod prelude {
     pub use crate::aop::{Advice, AdviceChain, AdviceKind, JoinPoint, ProceedingJoinPoint};
+    pub use crate::async_rt::BoxFuture;
     pub use crate::bean::{AdviceInfo, BeanDefinition, BeanRole, Scope};
     pub use crate::condition::{
         all, any, not, on_bean, on_missing_bean, on_profile, on_property, on_single_bean, when,
@@ -41,8 +47,11 @@ pub mod prelude {
     pub use crate::container::Container;
     pub use crate::dashboard::DashboardOptions;
     pub use crate::error::{SpringError, SpringResult};
-    pub use crate::lifecycle::{AppContext, ReadySignal, Runner, Server};
+    pub use crate::lifecycle::{
+        AppContext, AsyncRunner, AsyncRunnerAdapter, AsyncServer, AsyncServerAdapter, ReadySignal,
+        Runner, Server,
+    };
     pub use crate::testing::TestContext;
-    pub use crate::{SpringApplication, StartedApplication};
+    pub use crate::{async_rt, SpringApplication, StartedApplication};
     pub use std::sync::Arc;
 }

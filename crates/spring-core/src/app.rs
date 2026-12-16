@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use tokio::runtime::Handle;
+
+use crate::async_rt;
 use crate::bean::BeanDefinition;
 use crate::dashboard::{DashboardOptions, DashboardServer};
 use crate::lifecycle::{self, AppContext, AppContextInner, Server, StartedServers};
@@ -31,6 +34,7 @@ pub struct SpringApplication {
     dashboard: DashboardPreference,
     creation_timeout: Duration,
     shutdown_timeout: Option<Duration>,
+    runtime: Option<Handle>,
 }
 
 /// Where configuration files come from.
@@ -64,6 +68,7 @@ impl Default for SpringApplication {
             dashboard: DashboardPreference::Auto,
             creation_timeout: Duration::from_secs(30),
             shutdown_timeout: None,
+            runtime: None,
         }
     }
 }
@@ -168,6 +173,16 @@ impl SpringApplication {
         self
     }
 
+    /// Runs every async feature of the framework (async bean factories,
+    /// [`crate::AsyncRunner`]/[`crate::AsyncServer`], async web handlers) on
+    /// this tokio runtime instead of the built-in shared one. Typical use:
+    /// `SpringApplication::builder().runtime(tokio::runtime::Handle::current())`
+    /// inside `#[tokio::main]`, so async beans and handlers share one runtime.
+    pub fn runtime(mut self, handle: Handle) -> Self {
+        self.runtime = Some(handle);
+        self
+    }
+
     /// Builds the context without instantiating eager singletons, running
     /// runners or starting servers. Useful for unit tests and embedding.
     pub fn build(self) -> SpringResult<Arc<Container>> {
@@ -180,6 +195,11 @@ impl SpringApplication {
     /// Runs the full start-up sequence and returns a handle to the running
     /// application.
     pub fn start(self) -> SpringResult<StartedApplication> {
+        // Async bean factories, runners and servers all resolve through this
+        // handle, so install the application's choice before anything runs.
+        if let Some(handle) = self.runtime.clone() {
+            async_rt::configure_runtime(handle);
+        }
         if let Some(banner) = &self.banner {
             if !banner.is_empty() {
                 println!("{banner}");
@@ -449,6 +469,13 @@ impl StartedApplication {
 
     pub fn wait_for_shutdown(&self) {
         self.container.wait_for_shutdown();
+    }
+
+    /// Awaits a shutdown request without blocking the executor thread. The
+    /// async counterpart of [`StartedApplication::wait_for_shutdown`], meant
+    /// for `#[tokio::main]` entry points.
+    pub async fn wait_for_shutdown_async(&self) {
+        self.container.context().cancelled_async().await;
     }
 
     pub fn wait_for_shutdown_timeout(&self, timeout: Duration) -> bool {

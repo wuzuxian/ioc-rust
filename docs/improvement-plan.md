@@ -16,6 +16,16 @@
 | **M3**（P1-4） | ✅ 已完成 | `#[bean]` 工厂方法 |
 | **M4**（P2-1） | ✅ 已完成 | 条件装配 |
 | **M5**（P2-3、P2-4、P3-1） | ✅ 已完成 | 配置体系、Banner、装配决策报告（日志与 YAML 留作后续） |
+| **M6**（异步 tokio 适配） | ✅ 已完成 | 共享 async runtime、async Bean 工厂/钩子、`AsyncRunner`/`AsyncServer`、异步 Web handler、`AppContext` 异步等待 |
+
+M6 的落地结果（供后续对照）：
+
+- `spring-core` 新增 `async_rt` 模块：内置共享 multi-thread runtime（`spring::async_rt::block_on` / `runtime_handle` / `configure_runtime`），`SpringApplication::builder().runtime(handle)` 可统一到 `#[tokio::main]` 应用的 runtime。
+- 生成器放开 `#[bean]` / `#[autowired]` / 路由 handler / `#[post_construct]` / `#[pre_destroy]` 的 async 限制（E0410/E0024/E0433 只再拒绝泛型），async 调用在生成代码里用 `async_rt::block_on` 桥接；`LifecycleKind` 区分同步/异步 Runner/Server 并包 `AsyncRunnerAdapter` / `AsyncServerAdapter`。
+- `spring-web` 新增 `AsyncHandler` + `RouteHandler::{Sync,Async}` + `RouteDef::*_async` 构造器与 `execute_async()`；`spring-web-axum` 删除自建 runtime，async 路由原生 await、同步路由走 `spawn_blocking`，关停 future 用 `ctx.cancelled_async()`。
+- `AppContext::cancelled_async()` / `wait_timeout_async()`（watch 通道镜像 Condvar）、`ReadySignal::trigger_and_wait_async()`、`StartedApplication::wait_for_shutdown_async()`。
+- AOP 维持同步（`E0030` / `W0004` 不变）；`AsyncMiddleware`（异步中间件链）与 async Server/Runner Bean 的 `#[bean(server)]` 导出留作后续。
+- 测试：`crates/spring-core/tests/async_runtime.rs`（5 项，含完整启停链路）+ `crates/spring-codegen/tests/generate.rs` 新增 8 项 async 产物/诊断测试；示例 `examples/web-demo` 增加 `/async/users/{id}` 异步路由、`#[bean] async fn` 与 `AsyncRunner`。
 
 M5 的落地结果（供后续对照）：
 

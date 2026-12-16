@@ -2,13 +2,17 @@
 //!
 //! This crate models HTTP concerns as plain data — [`Request`],
 //! [`Response`], [`RouteDef`], [`RouteTable`] and the [`Handler`] /
-//! [`Middleware`] traits — so controllers stay portable across HTTP engines.
-//! It never depends on a concrete web framework; adapters such as
-//! `spring-web-axum` translate the abstractions onto their own runtime.
+//! [`AsyncHandler`] / [`Middleware`] traits — so controllers stay portable
+//! across HTTP engines. It never depends on a concrete web framework;
+//! adapters such as `spring-web-axum` translate the abstractions onto their
+//! own runtime.
 //!
-//! Handlers are synchronous on purpose: the container runtime is a plain
-//! threaded model and AOP static proxies only wrap synchronous methods. An
-//! adapter is responsible for moving handler calls off its async event loop.
+//! Handlers come in two shapes. Sync handlers run off the adapter's event
+//! loop (`spawn_blocking`); async handlers (declared `async fn` in
+//! controllers, wrapped by [`async_handler_fn`]) are awaited natively. A sync
+//! middleware chain in front of an async handler is still supported: the
+//! adapter runs the blocking [`RouteDef::execute`], which bridges the async
+//! tail through the framework runtime.
 //!
 //! ```ignore
 //! use spring::prelude::*;
@@ -25,6 +29,12 @@
 //!         })?;
 //!         Response::json(200, &serde_json::json!({ "id": id }))
 //!     }
+//!
+//!     #[get("/users/{id}/profile")]
+//!     pub async fn get_profile(&self, request: Request) -> SpringResult<Response> {
+//!         let profile = self.repo.load_profile(request.path_param("id")?).await?;
+//!         Response::json(200, &profile)
+//!     }
 //! }
 //! ```
 //!
@@ -38,19 +48,21 @@ pub mod middleware;
 pub mod props;
 pub mod route;
 
-pub use handler::{handler_fn, FnHandler, Handler};
+pub use handler::{async_handler_fn, handler_fn, AsyncHandler, FnAsyncHandler, FnHandler, Handler};
 pub use http::{percent_decode, HeaderMap, HttpMethod};
 pub use http::{Request, Response};
 pub use middleware::Middleware;
 pub use props::HttpServerProperties;
-pub use route::{path_param_names, validate_path, RouteDef, RouteTable, RouteTableBuilder};
+pub use route::{
+    path_param_names, validate_path, RouteDef, RouteHandler, RouteTable, RouteTableBuilder,
+};
 
 /// Generated-code-friendly prelude.
 pub mod prelude {
-    pub use crate::handler::{handler_fn, Handler};
+    pub use crate::handler::{async_handler_fn, handler_fn, AsyncHandler, Handler};
     pub use crate::http::{HttpMethod, Request, Response};
     pub use crate::middleware::Middleware;
     pub use crate::props::HttpServerProperties;
-    pub use crate::route::{RouteDef, RouteTable};
+    pub use crate::route::{RouteDef, RouteHandler, RouteTable};
     pub use spring::prelude::*;
 }

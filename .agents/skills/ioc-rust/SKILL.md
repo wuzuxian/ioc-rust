@@ -72,18 +72,27 @@ impl InfraConfig {
 }
 ```
 
-- 必须挂在 `#[configuration]` 类上，方法 `&self`、非泛型/async、返回 `Arc<T>` 或 `SpringResult<Arc<T>>`。
+- 必须挂在 `#[configuration]` 类上，方法 `&self`、非泛型、返回 `Arc<T>` 或 `SpringResult<Arc<T>>`；**支持 `async fn`**（生成代码用 `async_rt::block_on` 桥接，refresh 期间等待）。
 - 父配置类自动成为子 Bean 的依赖；配置类本身不能被 AOP 代理（`E0414`）。
 - 返回类型若写短名且不是本 crate 内的类型，会提示 `W0201`——请写全路径（如 `reqwest::Client`）。
 
+## 异步（tokio）
+
+- 框架内置共享 multi-thread runtime（`spring::async_rt`）；`SpringApplication::builder().runtime(handle)` 让 `#[tokio::main]` 应用统一到自己的 runtime（异步 Bean/Runner/Server/handler 全部共用，避免跨 runtime IO）。
+- 可写 async 的位置：`#[bean] async fn`、`#[autowired] async fn`、`#[post_construct]`/`#[pre_destroy] async fn`（同步容器用 `async_rt::block_on` 桥接）、`AsyncRunner`/`AsyncServer`（`#[async_trait]`）、路由 `async fn` handler（axum 事件循环原生执行）。
+- 异步等待 API：`ctx.cancelled_async().await` / `ctx.wait_timeout_async(d)` / `ready.trigger_and_wait_async().await` / `started.wait_for_shutdown_async().await`。
+- 适配器：`AsyncRunnerAdapter`/`AsyncServerAdapter`（生成代码自动包裹），复用同步的 Runner 顺序与 Server 并行/就绪屏障/关停机制。
+- `#[tokio::main]` 入口模板：`SpringApplication::builder()....run_async()?` → 业务 → `wait_for_shutdown_async().await` → `shutdown()`。`block_on` 在 async 上下文内用 `block_in_place` park worker，要求 multi-thread flavor（`#[tokio::main]` 默认即是）。
+- 同步中间件 + async handler 的路由会被适配器放进 `spawn_blocking` 桥接；纯 async 路由原生 await。
+
 ## 生命周期与启停
 
-- `#[post_construct]`：构造完成、发布前调用；可返回 `()` 或 `Result`。
-- `#[pre_destroy]`：容器关闭时**按创建逆序**调用；只能 `&self`，失败只记事件不阻塞退出。
-- 一次性初始化：`impl Runner for X { fn run(&self, ctx: &AppContext) -> SpringResult<()> }`，按定义顺序执行，失败终止启动。
-- 长期服务：`impl Server for X { fn run(&self, ctx: AppContext, ready: ReadySignal) -> SpringResult<()>; fn stop(&self) -> SpringResult<()> }`，并行启动，必须 `ready.trigger_and_wait()` 触发就绪屏障；所有 Server Ready 后启动才算完成。
-- 可注入 `Arc<AppContext>`（内置 Bean 名 `appContext`）：`ctx.cancelled()` / `ctx.wait_timeout(d)` / `ctx.is_cancelled()`；关闭第一步就 cancel。
-- 启动顺序：配置 → 容器（含条件裁剪）→ refresh → Runner → Server（并行 + Ready）→ `run()` 阻塞到信号（或 `start()`/`run_async()` 交还控制权）。
+- `#[post_construct]`：构造完成、发布前调用；可返回 `()` 或 `Result`；支持 `async fn`。
+- `#[pre_destroy]`：容器关闭时**按创建逆序**调用；只能 `&self`，失败只记事件不阻塞退出；支持 `async fn`。
+- 一次性初始化：`impl Runner for X { fn run(&self, ctx: &AppContext) -> SpringResult<()> }`，按定义顺序执行，失败终止启动；异步版本 `impl AsyncRunner for X`（`#[async_trait]`）。
+- 长期服务：`impl Server for X { fn run(&self, ctx: AppContext, ready: ReadySignal) -> SpringResult<()>; fn stop(&self) -> SpringResult<()> }`，并行启动，必须 `ready.trigger_and_wait()` 触发就绪屏障；所有 Server Ready 后启动才算完成。异步版本 `impl AsyncServer for X`，就绪屏障用 `ready.trigger_and_wait_async().await`；两者生成时都包成适配器，走同一套并行/关停机制。
+- 可注入 `Arc<AppContext>`（内置 Bean 名 `appContext`）：`ctx.cancelled()` / `ctx.wait_timeout(d)` / `ctx.is_cancelled()`；异步侧 `ctx.cancelled_async().await` / `ctx.wait_timeout_async(d)`；关闭第一步就 cancel。
+- 启动顺序：配置 → 容器（含条件裁剪）→ refresh → Runner（同步顺序，async 用适配器执行）→ Server（并行 + Ready）→ `run()` 阻塞到信号（或 `start()`/`run_async()` 交还控制权；`#[tokio::main]` 里用 `wait_for_shutdown_async().await`）。
 - 关闭顺序：cancel 上下文 → 停 Server → 等线程 → 逆序销毁 → `closed`。
 
 ## 条件装配
@@ -150,6 +159,7 @@ cargo spring generate --manifest-path examples/hello-spring/Cargo.toml --report 
 | 内容 | 位置 |
 | --- | --- |
 | 运行时容器、生命周期、条件、配置、AOP、Dashboard | `crates/spring-core/src/{container,lifecycle,condition,config,aop,dashboard,app,bean}.rs` |
+| 共享 tokio runtime（`block_on`/`runtime_handle`） | `crates/spring-core/src/async_rt.rs` |
 | 注解（纯元数据，pass-through） | `crates/spring-macros/src/lib.rs` |
 | 扫描 / 解析 / 生成 | `crates/spring-codegen/src/{ast,resolve,emit,report,metadata,imports,pointcut}.rs` |
 | CLI | `crates/cargo-spring/src/main.rs` |
@@ -166,6 +176,7 @@ cargo spring generate --manifest-path examples/hello-spring/Cargo.toml --report 
 ## 已知限制
 
 - 循环依赖：生成期报错，不支持 `Lazy<T>` 打破（计划中的 backlog）。
-- AOP 仅限本地 trait 的同步方法；`#[bean]` 产出的 Bean 不参与代理。
+- AOP 仅限本地 trait 的同步方法（async 通知 `E0030`、含 async 方法的 trait `W0004`）；`#[bean]` 产出的 Bean 不参与代理。
+- 异步：所有 async 逻辑跑在同一个共享 runtime 上；`#[bean]` 方法返回 trait object 仍不允许（`E0411`），async Server/Runner 需以 stereotype 结构体实现；`AsyncMiddleware`（异步中间件链）暂缺，同步中间件包 async handler 时走 `spawn_blocking` 桥。
 - 条件没有 `expr:` 表达式引擎，用 `#[conditional]` 内置条件或 `FnCondition`。
 - 配置不支持 YAML（需额外依赖）；日志仅有 EventBus，未接 `tracing`。

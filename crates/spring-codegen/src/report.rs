@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use crate::ast::LifecycleKind;
 use crate::resolve::ResolvedModel;
 
 pub fn render(resolved: &ResolvedModel) -> String {
@@ -41,11 +42,12 @@ pub fn render(resolved: &ResolvedModel) -> String {
         if bean.proxied {
             flags.push("proxied");
         }
-        if bean.is_runner {
-            flags.push("runner");
-        }
-        if bean.is_server {
-            flags.push("server");
+        match bean.lifecycle {
+            LifecycleKind::Runner => flags.push("runner"),
+            LifecycleKind::AsyncRunner => flags.push("runner (async)"),
+            LifecycleKind::Server => flags.push("server"),
+            LifecycleKind::AsyncServer => flags.push("server (async)"),
+            LifecycleKind::None => {}
         }
         if bean.pre_destroy.is_some() {
             flags.push("destroy");

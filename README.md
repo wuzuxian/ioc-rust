@@ -57,11 +57,17 @@
   - 应用通过 `cargo metadata` 自动发现 path/workspace/registry 依赖中的元数据
   - 应用 Bean 可以按 trait 或具体类型注入库导出的 Bean，运行时会自动合并库定义
 - **Web MVC（与底层无关）**
-  - `spring-web` 定义与 HTTP 引擎无关的 `Request` / `Response` / `Handler` / `Middleware` / `RouteTable` 抽象，handler 保持同步以兼容 AOP 静态代理
-  - 路由注解：`#[get("/users/{id}")]` / `#[post]` / `#[put]` / `#[delete]` / `#[patch]` / `#[head]` / `#[options]`，生成期校验路径语法、签名与跨 controller 重复（E0430–E0435）
+  - `spring-web` 定义与 HTTP 引擎无关的 `Request` / `Response` / `Handler` / `AsyncHandler` / `Middleware` / `RouteTable` 抽象
+  - 路由注解：`#[get("/users/{id}")]` / `#[post]` / `#[put]` / `#[delete]` / `#[patch]` / `#[head]` / `#[options]`，生成期校验路径语法、签名与跨 controller 重复（E0430–E0435）；handler 支持 `async fn`
   - `cargo spring generate` 把全部路由聚合成 `webRoutes` Bean（`spring_web::RouteTable`），装配报告列出路由表
-  - `spring-web-axum` starter：`AxumWebServer` 实现 `Server` 生命周期，构造期绑端口快速失败，`spawn_blocking` 桥接阻塞 handler，优雅关闭对齐 AppContext 取消
+  - `spring-web-axum` starter：`AxumWebServer` 实现 `Server` 生命周期，构造期绑端口快速失败，异步 handler 原生跑在事件循环、同步 handler 走 `spawn_blocking`，优雅关闭对齐 AppContext 取消
   - 路径参数 `{name}`、查询参数、JSON body 的中性 API；中间件按名引用 Bean（`middleware = "loggingFilter"`）
+- **异步（tokio）**
+  - 框架内置共享 multi-thread runtime，`#[tokio::main]` 应用可用 `.runtime(Handle::current())` 统一到自己的 runtime
+  - `#[bean] async fn` / `#[autowired] async` / `#[post_construct]` / `#[pre_destroy]` 支持 async，生成代码用 `async_rt::block_on` 桥接同步容器
+  - `AsyncRunner` / `AsyncServer` trait（`async-trait`）：复用同步的 Runner 顺序与 Server 并行/就绪屏障/关停机制
+  - `AppContext::cancelled_async()` / `wait_timeout_async()`、`ReadySignal::wait_async()`：异步代码可 `.await` 关停与就绪信号
+  - `#[tokio::main]` 入口用 `started.wait_for_shutdown_async().await` 等待退出
 
 ---
 
@@ -295,7 +301,7 @@ cargo spring generate --metadata-output src/generated/beans.json
 | 注解 | 作用 |
 | --- | --- |
 | `#[component]` / `#[service]` / `#[repository]` / `#[controller]` | 声明组件 Bean；`controller` 是路由注解的唯一宿主角色 |
-| `#[get("/users/{id}")]` 等（`post` / `put` / `delete` / `patch` / `head` / `options`） | controller 方法上的路由声明；生成期校验路径与签名，聚合进 `webRoutes` Bean；可选 `middleware = "a,b"` 按名引用中间件 Bean |
+| `#[get("/users/{id}")]` 等（`post` / `put` / `delete` / `patch` / `head` / `options`） | controller 方法上的路由声明；生成期校验路径与签名，聚合进 `webRoutes` Bean；可选 `middleware = "a,b"` 按名引用中间件 Bean；handler 可为 `async fn`（生成 `RouteDef::*_async` 注册） |
 | `#[configuration]` | 配置类；可用 `#[bean]` 方法导出子 Bean，常与 `#[config_properties]` 连用 |
 | `#[config_properties(prefix = "app")]` | 用 serde 将 `app` 子树绑定到整个结构体；可单独作为 Bean 声明 |
 | `#[aspect]` | 声明切面 Bean，扫描类中的通知方法 |
@@ -320,9 +326,9 @@ cargo spring generate --metadata-output src/generated/beans.json
 | `#[value("key")]` | 注入配置；缺失时报错 |
 | `#[value("key", default = 8080)]` | 缺失时使用默认值，支持字符串/数字/布尔及普通 Rust 表达式 |
 | `#[autowired]` | 标注构造器；参数按类型注入（含集合类型） |
-| `#[bean]` / `#[bean(name = "x", lazy, primary, scope = "...")]` | 标在配置类的实例方法上，方法返回值注册为子 Bean；方法参数按类型注入。默认 Bean 名是方法名的驼峰形式（`connection_pool` → `connectionPool`） |
-| `#[autowired(value(p = "key", default = ...))]` | 把配置值绑定到构造器的具名参数。Rust 不允许属性宏出现在函数参数上，因此绑定写在构造器注解里 |
-| `#[post_construct]` | 构造完成、发布到容器前调用；支持 `()` 或返回可 `Display` 错误的 `Result` |
+| `#[bean]` / `#[bean(name = "x", lazy, primary, scope = "...")]` | 标在配置类的实例方法上，方法返回值注册为子 Bean；方法参数按类型注入；支持 `async fn`（生成代码用 `async_rt::block_on` 桥接）。默认 Bean 名是方法名的驼峰形式（`connection_pool` → `connectionPool`） |
+| `#[autowired(value(p = "key", default = ...))]` | 把配置值绑定到构造器的具名参数。Rust 不允许属性宏出现在函数参数上，因此绑定写在构造器注解里；构造器支持 `async fn` |
+| `#[post_construct]` | 构造完成、发布到容器前调用；支持 `()` 或返回可 `Display` 错误的 `Result`；支持 `async fn`（`#[pre_destroy]` 同样支持） |
 
 字段注入要求字段至少有 `pub(crate)` 可见性，因为生成代码位于同 crate 的 `src/generated` 模块中。构造器注入没有这个限制。
 
@@ -511,6 +517,49 @@ Dashboard 的 `/api/config` 会屏蔽包含 `password`、`secret`、`token`、`c
 
 ---
 
+## 异步支持（tokio）
+
+框架在保留同步 API 的基础上原生适配 tokio。默认所有异步逻辑跑在框架内置的共享 multi-thread runtime 上；`#[tokio::main]` 应用可以把整棵应用统一到自己的 runtime：
+
+```rust
+#[tokio::main]
+async fn main() -> SpringResult<()> {
+    let mut app = SpringApplication::builder()
+        .config_file("application.toml")
+        .runtime(tokio::runtime::Handle::current()) // 统一 runtime（可选）
+        .definitions(generated::definitions())
+        .run_async()?;
+
+    // ... 启动期逻辑 ...
+
+    app.wait_for_shutdown_async().await; // 不阻塞 executor 的等待
+    app.shutdown();
+    Ok(())
+}
+```
+
+### 可以写 async 的地方
+
+| 位置 | 写法 | 执行位置 |
+| --- | --- | --- |
+| `#[bean]` 工厂方法 | `async fn remote_client(&self) -> SpringResult<Arc<T>>` | 启动期 `async_rt::block_on` 桥接 |
+| `#[autowired]` 构造器 | `async fn new(...) -> Self` | 同上 |
+| `#[post_construct]` / `#[pre_destroy]` | `async fn` | 同上 |
+| `AsyncRunner`（`#[async_trait]`） | `async fn run(&self, ctx: &AppContext)` | 共享 runtime，按定义顺序执行 |
+| `AsyncServer`（`#[async_trait]`） | `async fn run(&self, ctx: AppContext, ready: ReadySignal)` | 共享 runtime，就绪屏障用 `ready.trigger_and_wait_async().await` |
+| 路由 handler | `#[get("/x")] async fn` | axum 事件循环原生执行 |
+| 关停等待 | `ctx.cancelled_async().await` / `app.wait_for_shutdown_async().await` | 事件驱动，无轮询 |
+
+异步 Bean 工厂、Runner、Server 与 async handler 共享同一个 runtime（内置的或 `.runtime(handle)` 指定的），因此跨 Bean 传递的 tokio IO 资源（连接池等）不会跨 runtime 使用。
+
+### 语义边界
+
+- **单一 runtime 原则**：`async_rt::block_on` 在 async 上下文内（如 `#[tokio::main]` 里调用 `start()`）通过 `block_in_place` park 当前 worker，要求 multi-thread flavor（`#[tokio::main]` 默认即是）；current_thread flavor 应用请把 `start()` 放进 `spawn_blocking` 或使用 `run()`。
+- **同步中间件 + async handler** 的路由：sync 中间件的 `next` 需要同步拿到响应，适配器将整条路由放进 `spawn_blocking` 并桥接 async tail（语义正确，多一次线程切换）。纯 async 路由（无 middleware）原生 await。
+- **AOP 仍为同步**：通知方法不支持 `async`（`E0030`），含 async 方法的 trait 无法被代理（`W0004`），代理 Bean 也不参与生命周期 trait。
+
+---
+
 ## Web 控制台
 
 ![依赖图](docs/dashboard-graph.png)
@@ -599,7 +648,7 @@ Rust 与 JVM 的运行时模型不同，以下限制是刻意保留的编译期�
    - 修改注解后必须重新生成；没有运行时动态发现。
    - 目前只支持单 crate root（存在 `src/main.rs` 时优先，否则 `src/lib.rs`），`src/bin`、`tests`、`examples` 不会扫描。
 5. **未覆盖的 Spring 能力**
-   - BeanPostProcessor、循环依赖代理、异步方法均不在当前范围；Web MVC 的异步 handler 也不支持（handler 为同步模型，见特性一节）。
+   - BeanPostProcessor、循环依赖代理、async AOP 通知均不在当前范围；异步能力见「异步支持（tokio）」一节。
    - 条件在容器构建期按定义顺序求值：条件里的 `bean` / `missing_bean` 只能看到排在前面的 Bean。被裁掉的 Bean 若被注入，启动期报 `ConditionNotMet`。
    - 条件只提供存在性/等值/组合判断，没有 Go-Spring 的 `expr:` 表达式引擎与 `OnOnce` 缓存。
    - `#[bean]` 产出的 Bean 只按具体类型或 Bean 名注入，不参与 AOP 代理，也不能声明为 trait 对象。

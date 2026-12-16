@@ -208,18 +208,23 @@ pub struct Constructor {
     pub method: Ident,
     pub params: Vec<Param>,
     pub config: Vec<ConfigBinding>,
+    /// `#[autowired]` constructors and `#[bean]` methods may be `async`; the
+    /// generated factory bridges them with `async_rt::block_on`.
+    pub is_async: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct PostConstruct {
     pub method: Ident,
     pub returns_value: bool,
+    pub is_async: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct PreDestroy {
     pub method: Ident,
     pub returns_value: bool,
+    pub is_async: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -244,7 +249,40 @@ pub struct RouteSpec {
     pub middleware: Vec<String>,
     /// The controller method invoked for this route.
     pub handler: Ident,
+    /// Async handlers are registered through `RouteDef::*_async` and awaited
+    /// natively on the adapter's event loop.
+    pub is_async: bool,
     pub source: SourceRef,
+}
+
+/// Which framework lifecycle trait a bean implements, if any.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LifecycleKind {
+    #[default]
+    None,
+    /// Implements the blocking `Runner` trait.
+    Runner,
+    /// Implements the async `AsyncRunner` trait; generated code wraps the
+    /// bean into `AsyncRunnerAdapter` so the runner machinery is reused.
+    AsyncRunner,
+    /// Implements the blocking `Server` trait (or is tagged `#[bean(server)]`).
+    Server,
+    /// Implements the async `AsyncServer` trait; generated code wraps the
+    /// bean into `AsyncServerAdapter` so the server machinery is reused.
+    AsyncServer,
+}
+
+impl LifecycleKind {
+    /// Lifecycle trait name as spelled in user code, for diagnostics.
+    pub fn trait_name(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Runner => "Runner",
+            Self::AsyncRunner => "AsyncRunner",
+            Self::Server => "Server",
+            Self::AsyncServer => "AsyncServer",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -278,8 +316,7 @@ pub struct Bean {
     pub pre_destroy: Option<PreDestroy>,
     pub factory_method: Option<FactoryMethod>,
     pub condition: Option<ConditionSpec>,
-    pub is_runner: bool,
-    pub is_server: bool,
+    pub lifecycle: LifecycleKind,
     pub config_properties: Option<String>,
     pub traits: Vec<TraitUse>,
     pub advice_methods: Vec<AdviceMethod>,
@@ -301,6 +338,7 @@ pub enum Construction {
     },
     Constructor {
         method: Ident,
+        is_async: bool,
         args: Vec<TokenStream>,
     },
     ConfigProperties {
@@ -312,6 +350,7 @@ pub enum Construction {
         parent_type: TokenStream,
         method: Ident,
         returns_result: bool,
+        is_async: bool,
         args: Vec<TokenStream>,
     },
     /// Synthetic bean aggregating annotated routes into a
@@ -851,8 +890,7 @@ impl Scanner {
             pre_destroy: None,
             factory_method: None,
             condition: struct_condition,
-            is_runner: false,
-            is_server: false,
+            lifecycle: LifecycleKind::None,
             config_properties,
             traits: Vec::new(),
             advice_methods: Vec::new(),
@@ -1048,13 +1086,9 @@ impl Scanner {
                     if trait_name.is_empty() {
                         continue;
                     }
-                    if let Some(is_runner) = framework_lifecycle_trait(trait_path, &trait_name) {
+                    if let Some(kind) = framework_lifecycle_trait(trait_path, &trait_name) {
                         let bean = &mut self.beans[bean_index];
-                        if is_runner {
-                            bean.is_runner = true;
-                        } else {
-                            bean.is_server = true;
-                        }
+                        bean.lifecycle = kind;
                         continue;
                     }
                     let bean = &mut self.beans[bean_index];
@@ -1147,13 +1181,10 @@ impl Scanner {
                         .at(&method.source),
                     );
                 }
-                if !method.sig.generics.params.is_empty() || method.sig.asyncness.is_some() {
+                if !method.sig.generics.params.is_empty() {
                     self.diagnostics.push(
-                        Diagnostic::error(
-                            "E0024",
-                            "#[autowired] constructors cannot be generic or async",
-                        )
-                        .at(&method.source),
+                        Diagnostic::error("E0024", "#[autowired] constructors cannot be generic")
+                            .at(&method.source),
                     );
                 }
                 let mut params = Vec::new();
@@ -1181,6 +1212,7 @@ impl Scanner {
                     method: method.sig.ident.clone(),
                     params,
                     config,
+                    is_async: method.sig.asyncness.is_some(),
                 });
             }
 
@@ -1227,6 +1259,7 @@ impl Scanner {
                 self.beans[bean_index].post_construct = Some(PostConstruct {
                     method: method.sig.ident.clone(),
                     returns_value,
+                    is_async: method.sig.asyncness.is_some(),
                 });
             }
 
@@ -1284,6 +1317,7 @@ impl Scanner {
                 self.beans[bean_index].pre_destroy = Some(PreDestroy {
                     method: method.sig.ident.clone(),
                     returns_value,
+                    is_async: method.sig.asyncness.is_some(),
                 });
             }
 
@@ -1358,13 +1392,11 @@ impl Scanner {
             );
             return;
         }
-        if raw.sig.asyncness.is_some() || !raw.sig.generics.params.is_empty() {
+        if !raw.sig.generics.params.is_empty() {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0410",
-                    format!(
-                        "#[bean] method `{parent_struct}::{method_name}` cannot be generic or async"
-                    ),
+                    format!("#[bean] method `{parent_struct}::{method_name}` cannot be generic"),
                 )
                 .at(&raw.source),
             );
@@ -1488,6 +1520,7 @@ impl Scanner {
                 method: raw.sig.ident.clone(),
                 params,
                 config: Vec::new(),
+                is_async: raw.sig.asyncness.is_some(),
             }),
             post_construct: None,
             pre_destroy: None,
@@ -1496,8 +1529,11 @@ impl Scanner {
                 returns_result,
             }),
             condition: bean_condition,
-            is_runner: false,
-            is_server: args.server,
+            lifecycle: if args.server {
+                LifecycleKind::Server
+            } else {
+                LifecycleKind::None
+            },
             config_properties: None,
             traits: Vec::new(),
             advice_methods: Vec::new(),
@@ -1586,7 +1622,7 @@ impl Scanner {
                 Diagnostic::error(
                     code,
                     format!(
-                        "`#{attr_name}(\"{path}\")` handler `{}` of bean `{bean_name}` must take `&self` plus one `Request` argument and return `SpringResult<Response>` without generics or async",
+                        "`#{attr_name}(\"{path}\")` handler `{}` of bean `{bean_name}` must take `&self` plus one `Request` argument and return `SpringResult<Response>` without generics",
                         raw.sig.ident
                     ),
                 )
@@ -1600,6 +1636,7 @@ impl Scanner {
             path,
             middleware,
             handler: raw.sig.ident.clone(),
+            is_async: raw.sig.asyncness.is_some(),
             source: raw.source.clone(),
         });
     }
@@ -1800,12 +1837,14 @@ fn is_accessible(vis: &Visibility) -> bool {
     }
 }
 
-/// `Some(true)` for `spring::Runner`, `Some(false)` for `spring::Server`, and
-/// `None` for anything that is not one of the framework lifecycle traits.
-fn framework_lifecycle_trait(path: &syn::Path, name: &str) -> Option<bool> {
-    let is_runner = match name {
-        "Runner" => true,
-        "Server" => false,
+/// `Some(kind)` for the framework lifecycle traits (`Runner`, `AsyncRunner`,
+/// `Server`, `AsyncServer`) and `None` for anything else.
+fn framework_lifecycle_trait(path: &syn::Path, name: &str) -> Option<LifecycleKind> {
+    let kind = match name {
+        "Runner" => LifecycleKind::Runner,
+        "AsyncRunner" => LifecycleKind::AsyncRunner,
+        "Server" => LifecycleKind::Server,
+        "AsyncServer" => LifecycleKind::AsyncServer,
         _ => return None,
     };
     let path_matches = match path.segments.len() {
@@ -1813,7 +1852,7 @@ fn framework_lifecycle_trait(path: &syn::Path, name: &str) -> Option<bool> {
         2 => path.segments[0].ident == "spring",
         _ => false,
     };
-    path_matches.then_some(is_runner)
+    path_matches.then_some(kind)
 }
 
 /// Parses every `#[conditional(...)]` attribute; several attributes combine
@@ -2278,10 +2317,10 @@ fn validate_route_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `Err(code)` when a route handler signature cannot be wired: visibility,
-/// receiver, parameter, return type, generics or async.
+/// `Err(code)` when a route handler signature cannot be wired: receiver,
+/// parameter, return type or generics. `async fn` handlers are allowed.
 fn validate_route_signature(sig: &syn::Signature) -> Result<(), &'static str> {
-    if sig.asyncness.is_some() || !sig.generics.params.is_empty() {
+    if !sig.generics.params.is_empty() {
         return Err("E0433");
     }
     let Some(receiver) = sig.receiver() else {

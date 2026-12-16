@@ -9,5 +9,7 @@ license.workspace = true
 spring = { path = "../../crates/spring" }
 spring-web = { path = "../../crates/spring-web" }
 spring-web-axum = { path = "../../crates/spring-web-axum" }
+async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["macros"] }

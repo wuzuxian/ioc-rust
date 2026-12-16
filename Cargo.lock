@@ -65,6 +65,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
 
 [[package]]
+name = "async-trait"
+version = "0.1.92"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -709,11 +720,13 @@ dependencies = [
 name = "spring-core"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "ctrlc",
  "serde",
  "serde_json",
  "tempfile",
  "tiny_http",
+ "tokio",
  "toml",
 ]
 
@@ -730,6 +743,7 @@ dependencies = [
 name = "spring-web"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "serde",
  "serde_json",
  "spring",
@@ -948,11 +962,13 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 name = "web-demo"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "serde",
  "serde_json",
  "spring",
  "spring-web",
  "spring-web-axum",
+ "tokio",
 ]
 
 [[package]]

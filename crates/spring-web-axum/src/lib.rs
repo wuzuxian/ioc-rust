@@ -37,7 +37,10 @@
 //! Lifecycle: the listener binds at bean creation (port conflicts fail
 //! fast), readiness goes through the standard [`spring::ReadySignal`]
 //! barrier, and shutdown honours both [`spring::AppContext`] cancellation
-//! and [`Server::stop`], letting axum drain in-flight requests.
+//! and [`Server::stop`], letting axum drain in-flight requests. Route
+//! execution shares the framework async runtime
+//! ([`spring::async_rt::runtime_handle`]): `async fn` handlers run natively
+//! on the event loop, sync handlers on the blocking pool.
 
 mod server;
 

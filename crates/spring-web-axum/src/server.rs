@@ -1,14 +1,16 @@
 //! Axum adapter: translates a [`RouteTable`] onto the axum router and runs
-//! it inside the framework's [`Server`] lifecycle.
+//! it inside the framework's [`Server`] lifecycle on the shared async runtime.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::{RawPathParams, Request as AxumRequest};
 use axum::response::Response as AxumResponse;
 use axum::routing::MethodRouter;
 use axum::Router;
+use spring::async_rt;
 use spring::lifecycle::{AppContext, ReadySignal, Server};
 use spring::{SpringError, SpringResult};
 use spring_web::{percent_decode, HttpMethod, Request, Response, RouteDef, RouteTable};
@@ -16,13 +18,17 @@ use spring_web::{percent_decode, HttpMethod, Request, Response, RouteDef, RouteT
 /// Maximum accepted request body (16 MiB), matching typical JSON payloads.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// Poll interval for the graceful-shutdown future, mirroring the dashboard's
-/// `recv_timeout` cadence.
-const SHUTDOWN_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+/// Poll interval for the explicit `stop()` flag in the graceful-shutdown
+/// future; context cancellation is awaited event-driven.
+const STOP_POLL: Duration = Duration::from_millis(200);
 
 /// Serves a [`RouteTable`] with axum. The listener is bound at construction
 /// time so port conflicts fail fast during container refresh; readiness is
 /// reported through the [`Server`] ready barrier before traffic is served.
+///
+/// The route execution happens on the framework async runtime
+/// ([`async_rt::runtime_handle`]): async handlers are awaited natively on the
+/// event loop, sync routes run on the blocking pool.
 pub struct AxumWebServer {
     routes: Arc<RouteTable>,
     listener: Mutex<Option<std::net::TcpListener>>,
@@ -98,13 +104,9 @@ impl Server for AxumWebServer {
         // barrier still waits for every other server before traffic flows.
         ready.trigger_and_wait();
 
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| SpringError::Server {
-                name: "web".to_string(),
-                message: format!("cannot start async runtime: {error}"),
-            })?;
+        // Everything async in the application (beans, servers, handlers)
+        // shares one runtime: the configured handle or the built-in one.
+        let runtime = async_rt::runtime_handle();
 
         listener
             .set_nonblocking(true)
@@ -123,11 +125,16 @@ impl Server for AxumWebServer {
         let shutdown = self.shutdown.clone();
         let cancelled_ctx = ctx.clone();
         let shutdown_future = async move {
-            loop {
-                if shutdown.load(Ordering::SeqCst) || cancelled_ctx.is_cancelled() {
-                    break;
-                }
-                tokio::time::sleep(SHUTDOWN_POLL).await;
+            tokio::select! {
+                _ = cancelled_ctx.cancelled_async() => {}
+                _ = async {
+                    loop {
+                        if shutdown.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        tokio::time::sleep(STOP_POLL).await;
+                    }
+                } => {}
             }
         };
 
@@ -217,8 +224,9 @@ fn build_router(routes: Arc<RouteTable>) -> Router {
     router
 }
 
-/// Converts the axum request into the neutral [`Request`], runs the
-/// middleware chain plus handler on the blocking pool, and converts back.
+/// Converts the axum request into the neutral [`Request`], runs the route
+/// (natively on this event loop for async handlers, on the blocking pool
+/// otherwise), and converts back.
 async fn serve_route(
     route: Arc<RouteDef>,
     params: RawPathParams,
@@ -247,11 +255,20 @@ async fn serve_route(
     };
     spring_request = spring_request.with_body(body);
 
-    let result = tokio::task::spawn_blocking(move || route.execute(spring_request)).await;
-    let response = match result {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => Response::from_error(&error),
-        Err(join_error) => Response::error(500, format!("handler task failed: {join_error}")),
+    let response = if route.is_async_native() {
+        // Async handler, no middleware: await on this event loop.
+        match route.execute_async(spring_request).await {
+            Ok(response) => response,
+            Err(error) => Response::from_error(&error),
+        }
+    } else {
+        // Sync handler (or sync middleware chain): keep the event loop free.
+        let result = tokio::task::spawn_blocking(move || route.execute(spring_request)).await;
+        match result {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => Response::from_error(&error),
+            Err(join_error) => Response::error(500, format!("handler task failed: {join_error}")),
+        }
     };
     to_axum_response(&response)
 }

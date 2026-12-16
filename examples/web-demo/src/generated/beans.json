@@ -14,7 +14,7 @@
       "public": true,
       "role": "repository",
       "scope": "singleton",
-      "source": "src/beans.rs:25:12",
+      "source": "src/beans.rs:28:12",
       "struct_name": "InMemoryUserRepo",
       "traits": [
         {
@@ -26,10 +26,35 @@
       "type_path": "beans::InMemoryUserRepo"
     },
     {
+      "accessor": "generated::get_slow_async_user_repo",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::SlowAsyncUserRepo",
+      "lazy": false,
+      "name": "slowAsyncUserRepo",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "repository",
+      "scope": "singleton",
+      "source": "src/beans.rs:75:12",
+      "struct_name": "SlowAsyncUserRepo",
+      "traits": [
+        {
+          "name": "AsyncUserRepo",
+          "path": "beans::AsyncUserRepo",
+          "proxy_supported": false
+        }
+      ],
+      "type_path": "beans::SlowAsyncUserRepo"
+    },
+    {
       "accessor": "generated::get_user_controller",
       "config_keys": [],
       "dependencies": [
-        "inMemoryUserRepo"
+        "inMemoryUserRepo",
+        "slowAsyncUserRepo",
+        "remoteClient"
       ],
       "effective_path": "beans::UserController",
       "lazy": false,
@@ -39,7 +64,7 @@
       "public": true,
       "role": "controller",
       "scope": "singleton",
-      "source": "src/beans.rs:66:12",
+      "source": "src/beans.rs:91:12",
       "struct_name": "UserController",
       "traits": [],
       "type_path": "beans::UserController"
@@ -58,10 +83,44 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:116:19",
+      "source": "src/beans.rs:165:19",
       "struct_name": "WebConfig",
       "traits": [],
       "type_path": "beans::WebConfig"
+    },
+    {
+      "accessor": "generated::get_async_config",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::AsyncConfig",
+      "lazy": false,
+      "name": "asyncConfig",
+      "primary": false,
+      "proxied": false,
+      "public": false,
+      "role": "configuration",
+      "scope": "singleton",
+      "source": "src/beans.rs:189:19",
+      "struct_name": "AsyncConfig",
+      "traits": [],
+      "type_path": "beans::AsyncConfig"
+    },
+    {
+      "accessor": "generated::get_warmup_tasks",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::WarmupTasks",
+      "lazy": false,
+      "name": "warmupTasks",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:206:12",
+      "struct_name": "WarmupTasks",
+      "traits": [],
+      "type_path": "beans::WarmupTasks"
     },
     {
       "accessor": "generated::get_http_server",
@@ -78,10 +137,29 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:130:19",
+      "source": "src/beans.rs:179:19",
       "struct_name": "AxumWebServer",
       "traits": [],
       "type_path": "spring_web_axum::AxumWebServer"
+    },
+    {
+      "accessor": "generated::get_remote_client",
+      "config_keys": [],
+      "dependencies": [
+        "asyncConfig"
+      ],
+      "effective_path": "beans::RemoteClient",
+      "lazy": false,
+      "name": "remoteClient",
+      "primary": false,
+      "proxied": false,
+      "public": false,
+      "role": "component",
+      "scope": "singleton",
+      "source": "src/beans.rs:195:25",
+      "struct_name": "RemoteClient",
+      "traits": [],
+      "type_path": "beans::RemoteClient"
     },
     {
       "accessor": "generated::get_web_routes",
@@ -97,7 +175,7 @@
       "public": true,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:73:12",
+      "source": "src/beans.rs:102:12",
       "struct_name": "RouteTable",
       "traits": [],
       "type_path": "spring_web::RouteTable"

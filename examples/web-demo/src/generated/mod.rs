@@ -23,6 +23,14 @@ fn __spring_factory_0(
 fn __spring_factory_1(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::SlowAsyncUserRepo;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_2(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::UserController {
         repo: {
             let __spring_dependency: std::sync::Arc<crate::beans::InMemoryUserRepo> =
@@ -31,12 +39,26 @@ fn __spring_factory_1(
                 __spring_dependency;
             __spring_dependency
         },
+        async_repo: {
+            let __spring_dependency: std::sync::Arc<crate::beans::SlowAsyncUserRepo> =
+                ctx.require("slowAsyncUserRepo")?;
+            let __spring_dependency: std::sync::Arc<dyn crate::beans::AsyncUserRepo> =
+                __spring_dependency;
+            __spring_dependency
+        },
+        remote: {
+            let __spring_dependency: std::sync::Arc<crate::beans::RemoteClient> =
+                ctx.require("remoteClient")?;
+            let __spring_dependency: std::sync::Arc<crate::beans::RemoteClient> =
+                __spring_dependency;
+            __spring_dependency
+        },
     };
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_2(
+fn __spring_factory_3(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::WebConfig {
@@ -48,7 +70,23 @@ fn __spring_factory_2(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_3(
+fn __spring_factory_4(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::AsyncConfig;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_5(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::WarmupTasks;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_6(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let __spring_parent: std::sync::Arc<crate::beans::WebConfig> = ctx.require("webConfig")?;
@@ -69,7 +107,24 @@ fn __spring_factory_3(
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> = __spring_bean;
     Ok(__spring_instance)
 }
-fn __spring_factory_4(
+fn __spring_factory_7(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let __spring_parent: std::sync::Arc<crate::beans::AsyncConfig> = ctx.require("asyncConfig")?;
+    let __spring_bean =
+        match ::spring::async_rt::block_on(async { __spring_parent.remote_client().await }) {
+            Ok(__spring_bean) => __spring_bean,
+            Err(__spring_error) => {
+                return Err(::spring::SpringError::bean_creation(
+                    "remoteClient",
+                    __spring_error.to_string(),
+                ));
+            }
+        };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> = __spring_bean;
+    Ok(__spring_instance)
+}
+fn __spring_factory_8(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = {
@@ -105,6 +160,16 @@ fn __spring_factory_4(
                     move |__spring_request| __spring_controller.delete_user(__spring_request)
                 }),
             ));
+            __spring_routes = __spring_routes.route(::spring_web::RouteDef::get_async(
+                "/async/users/{id}",
+                ::spring_web::async_handler_fn({
+                    let __spring_controller = std::sync::Arc::clone(&__spring_controller);
+                    move |__spring_request| {
+                        let __spring_controller = std::sync::Arc::clone(&__spring_controller);
+                        async move { __spring_controller.get_user_async(__spring_request).await }
+                    }
+                }),
+            ));
         }
         __spring_routes.build()
     };
@@ -112,7 +177,19 @@ fn __spring_factory_4(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_server_3(
+fn __spring_runner_5(
+    instance: &::spring::BeanInstance,
+) -> Option<std::sync::Arc<dyn ::spring::Runner>> {
+    instance
+        .clone()
+        .downcast::<crate::beans::WarmupTasks>()
+        .ok()
+        .map(|bean| {
+            std::sync::Arc::new(::spring::AsyncRunnerAdapter::new(bean))
+                as std::sync::Arc<dyn ::spring::Runner>
+        })
+}
+fn __spring_server_6(
     instance: &::spring::BeanInstance,
 ) -> Option<std::sync::Arc<dyn ::spring::Server>> {
     instance
@@ -131,11 +208,24 @@ fn __spring_definition_0() -> ::spring::BeanDefinition {
         .primary(false)
         .order(0i32)
         .type_id(std::any::TypeId::of::<crate::beans::InMemoryUserRepo>())
-        .source("src/beans.rs", 25u32);
+        .source("src/beans.rs", 28u32);
     let builder = builder.config_keys(["web-demo.next-id"]);
     builder.factory(__spring_factory_0).build()
 }
 fn __spring_definition_1() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("slowAsyncUserRepo")
+        .type_name("SlowAsyncUserRepo")
+        .effective_type_name("SlowAsyncUserRepo")
+        .role(::spring::BeanRole::Repository)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(1i32)
+        .type_id(std::any::TypeId::of::<crate::beans::SlowAsyncUserRepo>())
+        .source("src/beans.rs", 75u32);
+    builder.factory(__spring_factory_1).build()
+}
+fn __spring_definition_2() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("userController")
         .type_name("UserController")
         .effective_type_name("UserController")
@@ -143,13 +233,13 @@ fn __spring_definition_1() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(1i32)
+        .order(2i32)
         .type_id(std::any::TypeId::of::<crate::beans::UserController>())
-        .source("src/beans.rs", 66u32);
-    let builder = builder.dependencies(["inMemoryUserRepo"]);
-    builder.factory(__spring_factory_1).build()
+        .source("src/beans.rs", 91u32);
+    let builder = builder.dependencies(["inMemoryUserRepo", "slowAsyncUserRepo", "remoteClient"]);
+    builder.factory(__spring_factory_2).build()
 }
-fn __spring_definition_2() -> ::spring::BeanDefinition {
+fn __spring_definition_3() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("webConfig")
         .type_name("WebConfig")
         .effective_type_name("WebConfig")
@@ -157,13 +247,40 @@ fn __spring_definition_2() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(2i32)
+        .order(3i32)
         .type_id(std::any::TypeId::of::<crate::beans::WebConfig>())
-        .source("src/beans.rs", 116u32);
+        .source("src/beans.rs", 165u32);
     let builder = builder.config_keys(["spring.http.server.addr"]);
-    builder.factory(__spring_factory_2).build()
+    builder.factory(__spring_factory_3).build()
 }
-fn __spring_definition_3() -> ::spring::BeanDefinition {
+fn __spring_definition_4() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("asyncConfig")
+        .type_name("AsyncConfig")
+        .effective_type_name("AsyncConfig")
+        .role(::spring::BeanRole::Configuration)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(4i32)
+        .type_id(std::any::TypeId::of::<crate::beans::AsyncConfig>())
+        .source("src/beans.rs", 189u32);
+    builder.factory(__spring_factory_4).build()
+}
+fn __spring_definition_5() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("warmupTasks")
+        .type_name("WarmupTasks")
+        .effective_type_name("WarmupTasks")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(5i32)
+        .type_id(std::any::TypeId::of::<crate::beans::WarmupTasks>())
+        .source("src/beans.rs", 206u32);
+    let builder = builder.runner(__spring_runner_5);
+    builder.factory(__spring_factory_5).build()
+}
+fn __spring_definition_6() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("httpServer")
         .type_name("AxumWebServer")
         .effective_type_name("AxumWebServer")
@@ -171,20 +288,34 @@ fn __spring_definition_3() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(3i32)
+        .order(6i32)
         .type_id(std::any::TypeId::of::<spring_web_axum::AxumWebServer>())
-        .source("src/beans.rs", 130u32);
+        .source("src/beans.rs", 179u32);
     let builder = builder.dependencies(["webRoutes", "webConfig"]);
-    let builder = builder.server(__spring_server_3);
+    let builder = builder.server(__spring_server_6);
     let builder = builder.when_shared(::spring::any(vec![
         ::spring::not(::spring::when(::spring::on_property(
             "spring.http.server.enabled",
         ))),
         ::spring::when(::spring::on_property("spring.http.server.enabled").having_value("true")),
     ]));
-    builder.factory(__spring_factory_3).build()
+    builder.factory(__spring_factory_6).build()
 }
-fn __spring_definition_4() -> ::spring::BeanDefinition {
+fn __spring_definition_7() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("remoteClient")
+        .type_name("RemoteClient")
+        .effective_type_name("RemoteClient")
+        .role(::spring::BeanRole::Component)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(7i32)
+        .type_id(std::any::TypeId::of::<crate::beans::RemoteClient>())
+        .source("src/beans.rs", 195u32);
+    let builder = builder.dependencies(["asyncConfig"]);
+    builder.factory(__spring_factory_7).build()
+}
+fn __spring_definition_8() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("webRoutes")
         .type_name("RouteTable")
         .effective_type_name("RouteTable")
@@ -192,26 +323,35 @@ fn __spring_definition_4() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(4i32)
+        .order(8i32)
         .type_id(std::any::TypeId::of::<::spring_web::RouteTable>())
-        .source("src/beans.rs", 73u32);
+        .source("src/beans.rs", 102u32);
     let builder = builder.dependencies(["userController"]);
-    builder.factory(__spring_factory_4).build()
+    builder.factory(__spring_factory_8).build()
 }
 #[doc = r" Generated bean definitions. Register with `SpringApplication`."]
 pub fn definitions() -> Vec<::spring::BeanDefinition> {
-    let mut definitions = Vec::with_capacity(5usize);
+    let mut definitions = Vec::with_capacity(9usize);
     definitions.push(__spring_definition_0());
     definitions.push(__spring_definition_1());
     definitions.push(__spring_definition_2());
     definitions.push(__spring_definition_3());
     definitions.push(__spring_definition_4());
+    definitions.push(__spring_definition_5());
+    definitions.push(__spring_definition_6());
+    definitions.push(__spring_definition_7());
+    definitions.push(__spring_definition_8());
     definitions
 }
 pub fn get_in_memory_user_repo(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::InMemoryUserRepo>> {
     ctx.require::<crate::beans::InMemoryUserRepo>("inMemoryUserRepo")
+}
+pub fn get_slow_async_user_repo(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::SlowAsyncUserRepo>> {
+    ctx.require::<crate::beans::SlowAsyncUserRepo>("slowAsyncUserRepo")
 }
 pub fn get_user_controller(
     ctx: &::spring::Container,
@@ -223,10 +363,25 @@ pub fn get_web_config(
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::WebConfig>> {
     ctx.require::<crate::beans::WebConfig>("webConfig")
 }
+pub fn get_async_config(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::AsyncConfig>> {
+    ctx.require::<crate::beans::AsyncConfig>("asyncConfig")
+}
+pub fn get_warmup_tasks(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::WarmupTasks>> {
+    ctx.require::<crate::beans::WarmupTasks>("warmupTasks")
+}
 pub fn get_http_server(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<spring_web_axum::AxumWebServer>> {
     ctx.require::<spring_web_axum::AxumWebServer>("httpServer")
+}
+pub fn get_remote_client(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::RemoteClient>> {
+    ctx.require::<crate::beans::RemoteClient>("remoteClient")
 }
 pub fn get_web_routes(
     ctx: &::spring::Container,
