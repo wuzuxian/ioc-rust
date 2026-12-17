@@ -322,6 +322,11 @@ impl ChatHub {
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<String> {
         self.sender.subscribe()
     }
+
+    /// Current number of broadcast receivers (one per open session).
+    pub fn listener_count(&self) -> usize {
+        self.sender.receiver_count()
+    }
 }
 
 #[configuration]
@@ -335,9 +340,11 @@ impl ChatConfig {
     }
 }
 
-/// Handshake middleware for the chat route: declares the demo subprotocol on
-/// the `101` sentinel response. The adapter forwards the header to the
-/// upgrade negotiation, so clients offering `chat.v1` get it selected.
+/// Handshake middleware for the chat route. It runs once, before the
+/// upgrade: it installs a caller identity on the request (the session
+/// handler reads it via `request.extension`) and declares the demo
+/// subprotocol on the `101` sentinel response, which the adapter forwards to
+/// the upgrade negotiation.
 /// (Middleware on a WS route scopes to the handshake — short-circuit here
 /// would reject the upgrade; per-frame handling lives in the session.)
 #[service]
@@ -346,9 +353,13 @@ pub struct ChatProtocolMiddleware;
 impl Middleware for ChatProtocolMiddleware {
     fn process(
         &self,
-        request: Request,
+        mut request: Request,
         next: &dyn Fn(Request) -> SpringResult<Response>,
     ) -> SpringResult<Response> {
+        let nickname = request
+            .query_param("as")
+            .unwrap_or_else(|| "guest".to_string());
+        request.set_extension(ChatPeer { nickname });
         let response = next(request)?;
         if response.status == 101 {
             let mut response = response;
@@ -357,6 +368,13 @@ impl Middleware for ChatProtocolMiddleware {
         }
         Ok(response)
     }
+}
+
+/// Identity installed by [`ChatProtocolMiddleware`] and read by the session
+/// handler — the handshake-to-session context bridge.
+#[derive(Debug, Clone)]
+pub struct ChatPeer {
+    pub nickname: String,
 }
 
 #[controller]
@@ -379,9 +397,15 @@ impl ChatController {
         mut session: Box<dyn WsSession>,
         request: Request,
     ) -> SpringResult<()> {
-        let _ = request;
+        let nickname = request
+            .extension::<ChatPeer>()
+            .map(|peer| peer.nickname.clone())
+            .unwrap_or_else(|| "guest".to_string());
         let mut room = self.hub.subscribe();
-        self.hub.publish("[room] a peer joined".to_string());
+        self.hub.publish(format!(
+            "[room] {nickname} joined ({} in room)",
+            self.hub.listener_count()
+        ));
         loop {
             tokio::select! {
                 biased;
@@ -392,7 +416,7 @@ impl ChatController {
                 frame = session.recv() => match frame {
                     // `None` = peer closed; the close handshake completes.
                     None | Some(Ok(WsMessage::Close(_))) => break,
-                    Some(Ok(WsMessage::Text(text))) => self.hub.publish(text),
+                    Some(Ok(WsMessage::Text(text))) => self.hub.publish(format!("{nickname}: {text}")),
                     Some(Ok(_)) => {}
                     Some(Err(error)) => return Err(error),
                 },
@@ -407,7 +431,7 @@ impl ChatController {
                 },
             }
         }
-        self.hub.publish("[room] a peer left".to_string());
+        self.hub.publish(format!("[room] {nickname} left"));
         Ok(())
     }
 }

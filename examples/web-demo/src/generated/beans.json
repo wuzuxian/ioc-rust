@@ -244,7 +244,7 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:328:19",
+      "source": "src/beans.rs:333:19",
       "struct_name": "ChatConfig",
       "traits": [],
       "type_path": "beans::ChatConfig"
@@ -261,7 +261,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:344:12",
+      "source": "src/beans.rs:351:12",
       "struct_name": "ChatProtocolMiddleware",
       "traits": [],
       "type_path": "beans::ChatProtocolMiddleware"
@@ -281,7 +281,7 @@
       "public": true,
       "role": "controller",
       "scope": "singleton",
-      "source": "src/beans.rs:363:12",
+      "source": "src/beans.rs:382:12",
       "struct_name": "ChatController",
       "traits": [],
       "type_path": "beans::ChatController",
@@ -327,7 +327,7 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:416:19",
+      "source": "src/beans.rs:441:19",
       "struct_name": "WebConfig",
       "traits": [],
       "type_path": "beans::WebConfig"
@@ -344,7 +344,7 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:447:19",
+      "source": "src/beans.rs:472:19",
       "struct_name": "AsyncConfig",
       "traits": [],
       "type_path": "beans::AsyncConfig"
@@ -361,7 +361,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:464:12",
+      "source": "src/beans.rs:489:12",
       "struct_name": "WarmupTasks",
       "traits": [],
       "type_path": "beans::WarmupTasks"
@@ -380,7 +380,7 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:332:19",
+      "source": "src/beans.rs:337:19",
       "struct_name": "ChatHub",
       "traits": [],
       "type_path": "beans::ChatHub"
@@ -419,7 +419,7 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:432:19",
+      "source": "src/beans.rs:457:19",
       "struct_name": "AxumWebServer",
       "traits": [],
       "type_path": "spring_web_axum::AxumWebServer",
@@ -464,7 +464,7 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:453:25",
+      "source": "src/beans.rs:478:25",
       "struct_name": "RemoteClient",
       "traits": [],
       "type_path": "beans::RemoteClient"

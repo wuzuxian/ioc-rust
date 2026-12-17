@@ -141,6 +141,51 @@ async fn handshake_middleware_short_circuit_rejects_the_upgrade() {
 }
 
 #[tokio::test]
+async fn handshake_middleware_extensions_reach_the_session() {
+    /// Identity installed at handshake time, read by the session handler.
+    #[derive(Clone)]
+    struct Identity(String);
+    struct InstallIdentity;
+    impl spring_web::Middleware for InstallIdentity {
+        fn process(
+            &self,
+            mut request: spring_web::Request,
+            next: &dyn Fn(spring_web::Request) -> SpringResult<spring_web::Response>,
+        ) -> SpringResult<spring_web::Response> {
+            request.set_extension(Identity("user-42".to_string()));
+            next(request)
+        }
+    }
+
+    let handler = ws_handler_fn(
+        |mut session: Box<dyn spring_web::WsSession>, request: spring_web::Request| async move {
+            let identity = request
+                .extension::<Identity>()
+                .expect("handshake middleware extension reaches the session");
+            session
+                .send(WsMessage::Text(format!("hello {}", identity.0)))
+                .await?;
+            Ok(())
+        },
+    );
+    let route = RouteDef::ws("/ws/identity", handler).with_middleware(Arc::new(InstallIdentity));
+    let (port, ctx, server) = start_server(vec![route], None).unwrap();
+
+    let (mut client, _response) = tokio_tungstenite::connect_async(ws_url(port, "/ws/identity"))
+        .await
+        .expect("handshake succeeds");
+    let greeting = client
+        .next()
+        .await
+        .expect("greeting arrives")
+        .expect("clean");
+    assert_eq!(greeting, Message::Text("hello user-42".into()));
+
+    ctx.cancel();
+    server.stop().unwrap();
+}
+
+#[tokio::test]
 async fn peer_disconnect_propagates_into_the_session() {
     let disconnected = Arc::new(AtomicBool::new(false));
     let flag = disconnected.clone();

@@ -107,7 +107,11 @@ impl RouteDef {
             kind: RouteKind::Ws,
             method: HttpMethod::Get,
             path: path.into(),
-            handler: RouteHandler::Sync(Arc::new(HandshakeSentinel)),
+            handler: RouteHandler::Sync(Arc::new(HandshakeSentinel {
+                // No capture: a plain route table carries no use for the tail
+                // request; `execute_handshake` swaps in a capturing copy.
+                capture: Arc::new(std::sync::Mutex::new(None)),
+            })),
             ws_handler: Some(handler),
             ws_options: WsOptions::default(),
             middlewares: Vec::new(),
@@ -259,21 +263,63 @@ impl RouteDef {
     /// Same dispatch rules as [`RouteDef::execute`]: async layers bridge
     /// through the framework runtime, so callers must run it off their event
     /// loop. Callers detect the sentinel by status (`101`).
+    ///
+    /// Returns the response plus the request that reached the chain's tail
+    /// (only when the sentinel ran, i.e. the upgrade was not short-circuited
+    /// — the outer `Option` mirrors that). That tail request carries
+    /// everything handshake middleware installed — notably request
+    /// extensions like an authenticated identity — so the session handler
+    /// sees the same view the middleware chain did.
     pub fn execute_handshake(
         &self,
         request: crate::http::Request,
-    ) -> spring::SpringResult<crate::http::Response> {
+    ) -> spring::SpringResult<(crate::http::Response, Option<crate::http::Request>)> {
         debug_assert!(self.is_ws(), "handshake execution is for WS routes only");
-        self.execute(request)
+        // Per-call sentinel: the capture slot must not be shared between
+        // concurrent handshakes on the same route.
+        let (route, slot) = self.with_capturing_sentinel();
+        let response = route.execute(request)?;
+        let tail = slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        Ok((response, tail))
     }
 
     /// Native async counterpart of [`RouteDef::execute_handshake`].
     pub fn execute_handshake_async(
         &self,
         request: crate::http::Request,
-    ) -> spring::async_rt::BoxFuture<'static, spring::SpringResult<crate::http::Response>> {
+    ) -> spring::async_rt::BoxFuture<
+        'static,
+        spring::SpringResult<(crate::http::Response, Option<crate::http::Request>)>,
+    > {
         debug_assert!(self.is_ws(), "handshake execution is for WS routes only");
-        self.execute_async(request)
+        let (route, slot) = self.with_capturing_sentinel();
+        Box::pin(async move {
+            let response = route.execute_async(request).await?;
+            let tail = slot
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            Ok((response, tail))
+        })
+    }
+
+    /// A copy of this WS route whose chain tail captures the request it
+    /// receives into the returned slot instead of discarding it.
+    fn with_capturing_sentinel(
+        &self,
+    ) -> (
+        RouteDef,
+        Arc<std::sync::Mutex<Option<crate::http::Request>>>,
+    ) {
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let mut route = self.clone();
+        route.handler = RouteHandler::Sync(Arc::new(HandshakeSentinel {
+            capture: slot.clone(),
+        }));
+        (route, slot)
     }
 
     /// A synchronous view of this route: the sync handler itself, or the
@@ -362,13 +408,21 @@ impl RouteDef {
 /// [`RouteDef::ws`] installs it as the route's handler, so handshake
 /// execution reuses the ordinary chain machinery; the adapter inspects the
 /// status and proceeds with the engine upgrade on `101`.
-struct HandshakeSentinel;
+///
+/// When it carries a `capture` slot it also stores the request it received —
+/// the one the middleware chain let through — so the session handler observes
+/// middleware-installed extensions. The slot is per handshake, never shared
+/// across connections.
+struct HandshakeSentinel {
+    capture: Arc<std::sync::Mutex<Option<crate::http::Request>>>,
+}
 
 impl Handler for HandshakeSentinel {
-    fn handle(
-        &self,
-        _request: crate::http::Request,
-    ) -> spring::SpringResult<crate::http::Response> {
+    fn handle(&self, request: crate::http::Request) -> spring::SpringResult<crate::http::Response> {
+        *self
+            .capture
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(request);
         Ok(crate::Response::text(101, ""))
     }
 }
@@ -475,6 +529,13 @@ mod tests {
     use spring::SpringResult;
 
     use crate::http::Response;
+
+    /// Request-scoped identity installed by handshake middleware and read
+    /// from the session handler's request snapshot.
+    #[derive(Debug, Clone)]
+    struct SessionUser {
+        name: String,
+    }
 
     fn ok_handler() -> Arc<dyn Handler> {
         handler_fn(|_request| -> SpringResult<_> { Ok(crate::Response::text(200, "ok")) })
@@ -650,15 +711,51 @@ mod tests {
             }
         );
 
-        // Without middleware the handshake returns the 101 sentinel.
-        let response = route
+        // Without middleware the handshake returns the 101 sentinel, and the
+        // tail request is available for the session handler.
+        let (response, tail) = route
             .execute_handshake(Request::new(HttpMethod::Get, "/ws/echo"))
             .unwrap();
         assert_eq!(response.status, 101);
+        let tail = tail.expect("sentinel captured the handshake request");
+        assert_eq!(tail.path, "/ws/echo");
     }
 
     #[test]
-    fn ws_handshake_middleware_short_circuits_the_upgrade() {
+    fn ws_handshake_forwards_middleware_extensions_to_the_session() {
+        /// Handshake middleware that authenticates and installs an identity
+        /// extension — the pattern the design promises the session can read.
+        struct Auth;
+        impl crate::middleware::Middleware for Auth {
+            fn process(
+                &self,
+                mut request: Request,
+                next: &dyn Fn(Request) -> SpringResult<crate::http::Response>,
+            ) -> SpringResult<crate::http::Response> {
+                request.set_extension(crate::route::tests::SessionUser {
+                    name: "ada".to_string(),
+                });
+                next(request)
+            }
+        }
+
+        let handler: Arc<dyn crate::ws::WsHandler> = crate::ws::ws_handler_fn(
+            |_session: Box<dyn crate::ws::WsSession>, _request: Request| async move { Ok(()) },
+        );
+        let route = RouteDef::ws("/ws/authed", handler).with_middleware(Arc::new(Auth));
+        let (response, tail) = route
+            .execute_handshake(Request::new(HttpMethod::Get, "/ws/authed"))
+            .unwrap();
+        assert_eq!(response.status, 101);
+        let tail = tail.expect("sentinel captured the handshake request");
+        let user = tail
+            .extension::<SessionUser>()
+            .expect("middleware-installed extension reaches the session handler");
+        assert_eq!(user.name, "ada");
+    }
+
+    #[test]
+    fn ws_handshake_middleware_short_circuit_yields_no_tail_request() {
         struct Reject;
         impl crate::middleware::Middleware for Reject {
             fn process(
@@ -673,9 +770,13 @@ mod tests {
             |_session: Box<dyn crate::ws::WsSession>, _request: Request| async move { Ok(()) },
         );
         let route = RouteDef::ws("/ws/guarded", handler).with_middleware(Arc::new(Reject));
-        let response = route
+        let (response, tail) = route
             .execute_handshake(Request::new(HttpMethod::Get, "/ws/guarded"))
             .unwrap();
         assert_eq!(response.status, 401);
+        assert!(
+            tail.is_none(),
+            "a rejected upgrade never reaches the sentinel"
+        );
     }
 }

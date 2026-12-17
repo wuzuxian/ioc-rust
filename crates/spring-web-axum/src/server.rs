@@ -467,24 +467,30 @@ async fn serve_ws_route(
     // handler installed by `RouteDef::ws`), so the dispatch always lands on
     // the blocking path — async middleware layers bridge through the
     // framework runtime exactly like they do around sync HTTP handlers.
-    // The chain works on a copy of the snapshot: middleware-added extensions
-    // stay in the handshake phase and are not visible to the session.
     let route_for_chain = route.clone();
     let chain_request = snapshot.clone();
-    let response =
-        match tokio::task::spawn_blocking(move || route_for_chain.execute_handshake(chain_request))
-            .await
-        {
-            Ok(Ok(response)) => response,
-            Ok(Err(error)) => encode_error(&error),
-            Err(join_error) => Response::error(500, format!("handshake task failed: {join_error}")),
-        };
+    let outcome =
+        tokio::task::spawn_blocking(move || route_for_chain.execute_handshake(chain_request)).await;
+    let (response, handshake_request) = match outcome {
+        Ok(Ok(ok)) => ok,
+        Ok(Err(error)) => (encode_error(&error), None),
+        Err(join_error) => (
+            Response::error(500, format!("handshake task failed: {join_error}")),
+            None,
+        ),
+    };
 
     if response.status != 101 {
         // Short-circuited (or failed): the client gets an ordinary HTTP
         // response and no upgrade happens.
         return to_axum_response(response);
     }
+    // The request the middleware chain let through carries everything the
+    // chain installed — notably request extensions such as an authenticated
+    // identity — so the session handler sees the same view the middleware
+    // did. Falls back to the pre-chain snapshot should the sentinel not have
+    // captured one (it always does on the `101` path).
+    let session_request = handshake_request.unwrap_or(snapshot);
 
     let mut ws = ws;
     // Route-declared subprotocols, plus any `sec-websocket-protocol` the
@@ -518,7 +524,7 @@ async fn serve_ws_route(
         // close handshake completes. After the 101 nothing can be sent to
         // the peer about a handler failure, so the error is only surfaced on
         // the server side.
-        if let Err(error) = handler.handle(session, snapshot).await {
+        if let Err(error) = handler.handle(session, session_request).await {
             eprintln!("[spring-web] websocket handler failed: {error}");
         }
     })

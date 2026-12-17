@@ -60,7 +60,9 @@ pub trait WsSession: Send {
 /// returning exactly when the session ends (peer close, handler choice or
 /// context cancellation). `request` is a snapshot of the upgrade request —
 /// headers, path, path params, query and extensions are available; the body
-/// is empty.
+/// is empty. Extensions are the ones the handshake middleware chain left on
+/// the request (an authenticated identity, request ids, …), so handlers read
+/// handshake-installed context the same way HTTP handlers do.
 #[spring::async_trait]
 pub trait WsHandler: Send + Sync {
     async fn handle(&self, session: Box<dyn WsSession>, request: Request) -> SpringResult<()>;
