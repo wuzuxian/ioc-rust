@@ -756,7 +756,108 @@ M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为
 
 #### P7-8 生态延伸项（按需立项，不排期）
 
-维持原计划定位，列出备忘，每个动手前先出独立设计：gRPC starter、Dashboard SSE 事件流（`/api/events` 流式化）、WebSocket 支持、每请求 scope（prototype 请求级缓存）、`/metrics` 端点（对接 Prometheus 文本格式）。另有两项**需求拉动**的评估注记：同步 advice 桥接 async 方法的 `block_in_place` 方案（见 P6 的 E0034 取舍，仅在真实需求出现时评估）；`AsyncMiddleware` 之外的异步 Server/Runner Bean `#[bean(server)]` 导出（M6 起挂账）。
+维持原计划定位，列出备忘，每个动手前先出独立设计：**gRPC starter 与 WebSocket 已出设计（见 §4 P8，M12 候选，待评审）**；其余备忘：Dashboard SSE 事件流（`/api/events` 流式化）、每请求 scope（prototype 请求级缓存）、`/metrics` 端点（对接 Prometheus 文本格式）。另有两项**需求拉动**的评估注记：同步 advice 桥接 async 方法的 `block_in_place` 方案（见 P6 的 E0034 取舍，仅在真实需求出现时评估）；`AsyncMiddleware` 之外的异步 Server/Runner Bean `#[bean(server)]` 导出（M6 起挂账）。
+
+---
+
+### P8：生态延伸设计——gRPC starter 与 WebSocket（M12 候选，设计文档，待评审）
+
+P7-8 备忘中需求最明确的两项，按「动手前先出独立设计」的流程成文。两项互相独立，可分开评审与实施；本节为设计文档，评审通过后再排期。
+
+**共同遵循的现状与约定**
+
+- starter 接线模板已定型：`#[configuration]` + `#[bean(server)]` 工厂（返回 `Arc<具体 Server>` 或 `Arc<dyn AsyncServer>`，后者自动包 `AsyncServerAdapter`）；配置键 `spring.<组件>.*`；`enabled=false` 用 `#[conditional]` 裁 Bean（web-demo 的 `http_server` 即模板）；生命周期 = bean 创建期 bind（端口冲突快速失败）→ Ready 屏障后放流量 → 关停 cancel → stop → drain 预算 → 销毁。
+- `Server`/`AsyncServer`（`run(ctx, ready)` + `stop()` + `drain_timeout()`）、`ReadySignal` 屏障与 drain 预算机制均传输无关，直接复用；axum 适配器的「bind 先行 → trigger_and_wait → select 取消 → 预算到期 drop serve future」模式可照搬。
+- 现状缺口：`Request.body` 全量缓冲（16MiB 上限）、无请求流语义；`HttpMethod` 无 Upgrade；workspace 无 tonic/prost/WS 依赖（axum 0.8.9 未开 `ws` feature）；codegen 只认识 7 个 HTTP 路由注解。
+
+#### P8-1 gRPC starter（新 crate `crates/spring-grpc`，tonic 栈）
+
+**定位与选型**：gRPC 走 tonic（事实标准：prost 代码生成、四种流式语义、hyper 传输）。**不经过 `spring-web` 的 HTTP 抽象**——Request 缓冲模型与 gRPC 流式天然冲突，tonic 拥有自己的传输，作为独立 Server Bean 与 HTTP 并行（spring-go 参考亦把 gRPC 定位为「`Server` 的另一种承载物」，无 proto 管线约定可循）。依赖隔离照搬 spring-web-axum 模式：新 crate `spring-grpc` 依赖 tonic/prost，不接入的应用零新增依赖（`cargo tree` 核对，与 YAML feature 同一隔离纪律）。
+
+**proto 工作流（方案 A，推荐：proto-first，cargo-spring 不触碰 proto 管线）**：应用自带 `proto/*.proto` 与 `build.rs`（tonic-build 生成 `pb` 模块），服务实现是普通 Bean，经 `#[bean(server)]` 工厂装配：
+
+```rust
+#[service(name = "greeterService")]
+pub struct GreeterImpl { /* #[inject] / #[value] 照常 */ }
+
+#[tonic::async_trait]
+impl pb::greeter_server::Greeter for GreeterImpl {
+    async fn say_hello(&self, req: tonic::Request<pb::HelloRequest>) -> Result<pb::HelloReply, tonic::Status> { /* ... */ }
+}
+
+#[configuration]
+pub(crate) struct GrpcConfig {
+    #[value("spring.grpc.server.addr", default = ":50051")]
+    pub(crate) addr: String,
+    #[value("spring.grpc.server.drain-timeout-ms", default = 500)]
+    pub(crate) drain_timeout_ms: u64,
+}
+
+impl GrpcConfig {
+    #[bean(server)]
+    #[conditional(any(
+        not(property = "spring.grpc.server.enabled"),
+        property = "spring.grpc.server.enabled", value = "true"
+    ))]
+    pub(crate) fn grpc_server(&self, greeter: Arc<GreeterImpl>) -> SpringResult<Arc<dyn AsyncServer>> {
+        Ok(Arc::new(GrpcServer::builder(&self.addr)
+            .add_service(pb::greeter_server::GreeterServer::new(greeter))
+            .drain_timeout(Duration::from_millis(self.drain_timeout_ms))
+            .build()?))
+    }
+}
+```
+
+边界：tonic 服务 trait 是生成物（非本地 trait），**不参与 AOP**；需要通知时在业务 trait 层包一层；流式 RPC（unary / server / client / bidi）由 tonic 在自身传输内完成，框架无感知。
+
+**`GrpcServer`（`spring-grpc`）语义**：`impl AsyncServer`。`run` 在共享 runtime（`async_rt`）上执行 `tonic::transport::Server::builder()...serve_with_shutdown(...)`；同步 `TcpListener::bind` 先行（快速失败）→ bind 成功后 `ready.trigger_and_wait_async()`；关停 = `ctx.cancelled_async()` 或 `stop()` 触发 shutdown 信号，`drain_timeout()` 预算到期放弃 future（照搬 axum 适配器的 select 模式）。配置键：`spring.grpc.server.addr / enabled / drain-timeout-ms`；后续切片加 `timeout-ms`、reflection（tonic-reflection）、health（tonic-health）、keep-alive。
+
+**方案 B（否决，留作后续评估）**：codegen 深度集成——`#[grpc_service]` 注解扫描服务 impl，自动生成 `#[bean(server)]` 工厂与 `## gRPC` 报告章节。否决理由：M12 先落纯库切片（cargo-spring 零改动）；注解糖的样板收益需先用方案 A 量出来再评估（与 P2-2「先评估后抽象」同一纪律）。
+
+**分期**：1） `spring-grpc` crate（GrpcServer + properties；crate 内自带测试 proto 与 build.rs，集成测试起 `:0` 服务、tonic client 调通 unary 与 server-streaming、关停事件序列完整）；2） 可选注解糖（codegen 生成工厂，报告/wiring 覆盖）；3） reflection / health / keep-alive 配置面；另立 `examples/grpc-demo` 示例（与 web-demo 分离，避免给所有 web-demo 构建者引入 tonic）。
+
+**涉及文件**：新增 `crates/spring-grpc`、workspace `Cargo.toml`（tonic/prost workspace 依赖）、`examples/grpc-demo`（切片 1 之外）；codegen 不动。
+
+**验收（切片 1）**：`cargo tree` 默认依赖树零 tonic；集成测试覆盖 unary + server-streaming + Ready 屏障 + drain 关停；`builder().runtime(handle)` 的 `#[tokio::main]` 统一 runtime 场景通过。
+
+#### P8-2 WebSocket（`spring-web` 中立会话抽象 + axum `ws` 适配）
+
+**定位与选型**：WS 与 HTTP **同端口共存**——握手就是 HTTP，复用现有 `webRoutes` Bean 与 axum starter，不另立 starter/端口（独立端口留作后续可选切片）。抽象层加**中立会话协议**，适配层做 upgrade；方案 B「直接透传 axum 原生类型」否决（破坏传输无关原则——该原则是 M7 全部 Web 投入的前提）。
+
+**抽象（`spring-web`，零新增依赖）**：
+
+```rust
+pub enum WsMessage { Text(String), Binary(Vec<u8>), Ping(Vec<u8>), Pong(Vec<u8>), Close(Option<u16>) }
+
+#[async_trait]
+pub trait WsSession: Send {
+    /// `None` = 对端已关闭。
+    async fn recv(&mut self) -> Option<SpringResult<WsMessage>>;
+    async fn send(&mut self, message: WsMessage) -> SpringResult<()>;
+    async fn close(&mut self, code: Option<u16>) -> SpringResult<()>;
+}
+
+#[async_trait]
+pub trait WsHandler: Send + Sync {
+    /// 会话建立后调用,返回即会话结束。`request` 是升级请求的快照
+    /// (headers / path / params / extensions 可用,body 为空)。
+    async fn handle(&self, session: Box<dyn WsSession>, request: Request) -> SpringResult<()>;
+}
+```
+
+- `RouteDef` 增加 `RouteKind { Http, Ws }`（线上仍是 GET + Upgrade 头）与构造器 `RouteDef::ws(path, Arc<dyn WsHandler>)`；E0432 查重的 verb 记作 `WS`，同路径 WS 与 GET 直接报重。
+- **注解与 codegen**：`#[ws("/path", middleware = "...")]` 只允许 `#[controller]` Bean（否则复用 E0430）、只允许 `async fn`、签名 `(&self, Box<dyn WsSession>, Request) -> SpringResult<()>`（sync 或签名不符按 E0433 同族给新文案；路径校验复用 E0431）。`synthesize_route_table` 注册 `RouteDef::ws`，controller 以 effective（代理）类型注入——**WS handler 参与 AOP**（与路由 handler 同语义）；`## Routes` 报告新增 WS 行。
+- **关停语义**：长连接两层退出——handler 自行注入 `Arc<AppContext>` 监听取消（`select!`）；适配器 drain 预算到期强制 drop serve future 兜底（既有机制天然覆盖）。
+- **中间件语义**：sync/async 中间件只作用于**握手阶段**（Request→Response 语义成立，短路即拒绝升级）；升级后的逐帧拦截不做，会话内自行处理——文档明确。
+- **子协议**：handler 通过返回 header `sec-websocket-protocol` 声明（适配器转给 `WebSocketUpgrade::protocols`）；后续切片细化。
+
+**适配（`spring-web-axum`，feature 门控）**：crate 增加 `ws` feature（默认关，`spring-web-axum = { features = ["ws"] }`，照搬 YAML 门控纪律）；启用后 axum 开 `ws` feature，`serve_route` 识别 `RouteKind::Ws` → `WebSocketUpgrade` 提取 → `on_upgrade` 内包 `AxumWsSession: WsSession` → 调用 handler；未启用而路由表含 WS 路由 → 启动期报指引错误（而非静默跳过）。
+
+**分期**：1） `spring-web` 抽象 + `#[ws]` 注解 + codegen 测试；2） axum 适配 + 集成测试（dev 依赖 tokio-tungstenite 作客户端：echo 收发、中间件短路拒绝升级、对端断开传播、关停预算内收口）；3） web-demo `/ws/chat` 演示 + 子协议 / max-frame 配置面。
+
+**涉及文件**：`crates/spring-web/src/{route.rs,ws.rs(新)}`、`crates/spring-codegen/src/{ast,resolve,emit,report}.rs`、`crates/spring-web-axum/src/{server.rs,ws.rs(新)}` 与其 `Cargo.toml`、web-demo。
+
+**验收（切片 1+2）**：codegen 断言 `#[ws]` 产物与签名诊断；axum 集成测试覆盖握手 / echo / 拒绝 / 断开 / 关停收口；`spring-web` 零新增依赖，默认构建（未开 `ws` feature）行为与现状完全一致；web-demo 手工冒烟。
 
 ---
 
@@ -788,6 +889,8 @@ M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为
 | M8 | P5-1 ~ P5-3（关闭 P3-2） | ✅ 配置与可观测性收尾：结构化事件字段与 `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动；完成后 P2/P3 全部关闭 |
 | M9 | P6 异步 AOP | ✅ 异步通知链与 `#[async_trait]` trait 代理（见 §4 P6 设计文档与 M9 落地结果） |
 | M10 | P7 工程与生态收尾 | ✅ 分支收敛、wiring 视图、`AdviceInfo.is_async`、编译级集成测试（修复非 `Copy` 参数代理缺陷）、跨 crate AOP 设计文档（§4 P7-5，已评审通过方案 A）、`serde_yaml_ng` 迁移、`W0202`；CI 暂缓（见 §4 P7 与「实施进度」M10 落地结果） |
+| M11 | P7-5 跨 crate AOP（三个切片） | ✅ schema 2 元数据、应用侧包装代理（静态双层链）、typed factory / destroy 直通、条件透传、E0312 / E0313 边界诊断、跨 crate 编译级 fixture、hello-spring 端到端示例（见「实施进度」M11 落地结果） |
+| M12（候选） | P8 生态延伸（评审通过后拆分排期） | gRPC starter（`spring-grpc` / tonic）与 WebSocket（中立会话抽象 + axum `ws` 适配），设计见 §4 P8 |
 
 **关键耦合点**：P2-1 的条件裁剪必须插在 `refresh` 之前，而 P0-3 的 Ready 屏障要求 refresh 之后才开放端口。因此建议 P0 阶段就把 `start()` 重排成显式阶段机，后续 P2-1 只是向 `resolve` 阶段插入一步，不必再改主流程。
 
