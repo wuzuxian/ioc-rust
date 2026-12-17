@@ -358,7 +358,7 @@ GreetingServiceImpl.greet          # 实现类型 + 方法
 execution(* GreetingService.*(..)) # Spring/AspectJ 风格
 ```
 
-多个 pointcut 可以用 `||` 连接。AOP 只对实现了**本地 trait** 的 Bean 生效；被通知的方法必须返回 `spring::SpringResult<T>`，以便通知错误可以向上传播。
+多个 pointcut 可以用 `||` 连接。AOP 只对实现了**本地 trait** 的 Bean 生效；被通知的方法必须返回 `spring::SpringResult<T>`，以便通知错误可以向上传播。库导出 Bean 的跨 crate 织入未实现（设计已评审通过、待实施）；即便落地后也应**尽量少用**，优先库自带 aspect 或本地 AOP。
 
 ```rust
 #[around("GreetingService.*")]
@@ -760,6 +760,7 @@ Rust 与 JVM 的运行时模型不同，以下限制是刻意保留的编译期�
 
 1. **AOP 基于 trait**
    - 应用侧的 AOP 只为应用本地 trait 生成代理；库 Bean 的代理由库自己生成，应用只消费库导出的 trait 代理。
+   - 跨 crate（库导出 Bean）的通知织入当前未实现：设计已评审通过（应用侧包装代理的静态双层链方案，见 `docs/improvement-plan.md` §4 P7-5），待实施。定位是**能力补齐、尽量少用**——优先库自带 aspect 或本地 AOP，只有"无法改造库、又需要在应用侧统一追加日志/计量"时才考虑跨库 AOP。
    - 被通知的方法必须返回 `spring::SpringResult<T>`；非 `Result` 方法无法传播通知错误。
    - 通知参数以 `Debug` 文本记录到 `JoinPoint`；参数类型需要实现 `Debug`。
    - 不支持 `async fn`、泛型方法、`&mut self`、返回借用值的方法。

@@ -20,7 +20,7 @@
 | **M7**（P4-1 ~ P4-7，收编 P1-2 / P2-4） | ✅ 已完成 | AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具、`Lazy<T>`、tracing 日志（见 §4 P4 与下方 M7 落地结果） |
 | **M8**（P5-1 ~ P5-3，关闭 P3-2） | ✅ 已完成 | 结构化事件字段 + `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动（见下方 M8 落地结果）。P2 / P3 章节全部关闭 |
 | **M9**（P6 异步 AOP） | ✅ 已完成 | 异步通知链（`AsyncAdviceChain` / `AsyncProceedingJoinPoint`）、`#[async_trait]` trait 代理、异步性配对静态校验（`E0034`）、签名 `use` 导入限定（见下方 M9 落地结果） |
-| **M10**（P7 工程与生态收尾） | ✅ 已完成 | 分支地图收敛（master 唯一主干）、Dashboard wiring 视图、`AdviceInfo.is_async`、代理编译级集成测试（修复非 `Copy` 参数代理编译缺陷）、跨 crate AOP 设计文档（§4 P7-5，待评审）、`serde_yaml_ng` 迁移、`W0202` use 冲突警告；CI 按计划暂缓（见下方 M10 落地结果） |
+| **M10**（P7 工程与生态收尾） | ✅ 已完成 | 分支地图收敛（master 唯一主干）、Dashboard wiring 视图、`AdviceInfo.is_async`、代理编译级集成测试（修复非 `Copy` 参数代理编译缺陷）、跨 crate AOP 设计文档（§4 P7-5，已评审通过方案 A）、`serde_yaml_ng` 迁移、`W0202` use 冲突警告；CI 按计划暂缓（见下方 M10 落地结果） |
 
 M10 的落地结果（供后续对照）：
 
@@ -28,7 +28,7 @@ M10 的落地结果（供后续对照）：
 - **P7-2 Dashboard wiring 视图**：控制台新增 "Wiring decisions" 标签（全局决策表 + 过滤框）与 Bean 详情页 "Injection decisions" 面板（owner / site / requested / selected / candidates / reason 六列，selected 与候选中的选中项高亮并可点击跳转），数据全部来自既有 `/api/wiring` 与 `/api/beans` 的 `wiring` 摘要，无新增后端端点；无 wiring 的 Bean 与空决策分别显示空态。已在真实示例上浏览器验证（与 `--report` 同源）。
 - **P7-3 `AdviceInfo.is_async`**：`AdviceInfo` 增加 `is_async: bool`，`emit.rs` 从 `AdviceMethod.is_async` 填充，`/api/aspects` 显式输出；控制台 Aspects 标签与 Bean 详情的 advice 行均带 async 徽标；web-demo 的异步通知生成 `is_async: true`、hello-spring 同步通知 `is_async: false`。
 - **P7-4 编译级集成测试**：新增 `crates/cargo-spring/tests/compile_proxy.rs`——固定 fixture（同步 around、异步 around + `std::time::Duration` 外部类型、`#[bean]`、`Lazy<T>`、集合注入）经 `cargo spring generate` 后 `cargo check --offline`（共享 workspace target，增量秒级）；E0034 拒绝 fixture 断言 `cargo spring check` 诊断且不落盘。**上线即抓到真缺陷**：带非 `Copy` 按值参数（如 `String`）的被通知方法，双链 `__spring_next` 非 `move` 闭包按值捕获后降级为 `FnOnce`，生成代码无法编译——修复为延迟调用中对按值参数改传 `param.clone()`（`deferred_call_args`，引用参数原样），并新增 codegen 文本断言锁定发射形状。
-- **P7-5 跨 crate AOP**：设计文档写入 §4 P7-5（方案 A"应用侧包装代理 + 静态双层链"对比运行时注册表方案 B；schema 2 携带方法签名 / 逐 Bean definition_builders / typed_factory；E0240 / E0241 边界；三步切片），待评审后排期实施。
+- **P7-5 跨 crate AOP**：设计文档写入 §4 P7-5（方案 A"应用侧包装代理 + 静态双层链"对比运行时注册表方案 B；schema 2 携带方法签名 / 逐 Bean definition_builders / typed_factory；E0240 / E0241 边界；三步切片）。同日评审通过：**采用方案 A**，并明确使用定位——跨库 AOP 属能力补齐、尽量少用（见 §4 P7-5 顶部评审结论）；实施排期待后续里程碑。
 - **P7-6 `serde_yaml` 依赖健康**：迁移到 `serde_yaml_ng 0.10`（上游 `serde_yaml 0.9` 已归档，分叉 API 兼容），触点仅 `yaml_to_json` 一处；`--features yaml` 全量测试通过、分层覆盖行为不变，默认构建经 `cargo tree` 核对仍零 YAML 依赖；README 配置章节已标注现状。
 - **P7-7 `W0202`**：scanner 记录同名 `use` 从两条路径导入的冲突（首个导入生效），resolve 末尾输出 `W0202`（含两条路径与覆盖建议）；codegen 测试覆盖冲突触发、同路径不告警、显式全路径不受影响三例；README 与 SKILL 诊断表已登记。
 - 验证：示例重新生成（除 `is_async`、参数 clone 与 schema 无关的预期 diff 外零意外）、`cargo test --workspace`、`cargo fmt`、`cargo clippy --workspace --all-targets` 全绿。
@@ -665,9 +665,11 @@ M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为
 - 方案：新增集成测试（如 `crates/spring-codegen/tests/compile_proxy.rs` 或独立 fixture crate）：用 `project()` 写入一组覆盖面固定的源码（同步 around、异步 around、E0034 拒绝、`#[bean]`、`Lazy<T>`、集合注入），运行 `cargo spring generate` 后对该 fixture 执行 `cargo check`（fixture 复用 workspace 的 `spring` path 依赖），断言编译成功；错误类 fixture 断言 `cargo spring check` 的诊断码。作为普通 `#[test]` 运行（依赖本机 toolchain，与现有 `cargo spring` CLI 测试同一前提）。
 - 验收：CI/本地一条命令覆盖"生成 → 可编译"；异步代理签名限定（`Duration` 类外部类型）有回归用例；测试耗时控制在可接受范围（单 fixture、`cargo check` 增量）。
 
-#### P7-5 AOP 跨 crate 代理（L，设计文档，待评审）
+#### P7-5 AOP 跨 crate 代理（L，设计文档已评审：采用方案 A，待排期实施）
 
-- 现状：AOP 只匹配**本地 trait**；应用 aspect 无法织入库导出的 Bean（库必须自己生成代理），README 已声明该取舍。随着 greeting-lib 这类库场景增多，"应用侧统一追加日志/计量"成为真实需求。本节是 M10 产出的实施前设计文档，评审通过后再排期。
+- 现状：AOP 只匹配**本地 trait**；应用 aspect 无法织入库导出的 Bean（库必须自己生成代理），README 已声明该取舍。随着 greeting-lib 这类库场景增多，"应用侧统一追加日志/计量"成为真实需求。本节是 M10 产出的设计文档，**2026-12-17 评审通过：采用方案 A**；实施排期待后续里程碑。
+
+> **使用定位（评审结论，随实现落地进 README）**：跨 crate AOP 是**能力补齐，不是推荐用法，尽量少用**。优先级：库自带 aspect（库声明自己的通知）＞ 应用本地 trait 的 AOP ＞ 跨库 AOP。只有"无法改造库、又需要在应用侧统一追加日志/计量"的场景才考虑跨库 AOP；它引入双层代理、schema 版本耦合与跨 crate 生成顺序约束，每用一个都应在代码注释或文档中写明理由。
 
 ##### 现状与约束
 
@@ -679,7 +681,7 @@ M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为
 
 ##### 方案对比
 
-**方案 A（采用）：应用侧包装代理（静态双层链）**。库照旧生成"库代理"（含库本地通知）；库为每个 proxied+public Bean 额外生成 pub 的 typed factory（返回 `SpringResult<Arc<dyn 首个可代理 trait>>`）；应用生成器对被应用通知命中的 imported Bean 生成**同名替换定义**：factory 先调库 typed factory 拿到库代理（inner），再包一层应用生成的包装代理 `XxxAppProxy { inner, chain, async_chain }`（trait impl 按 schema 2 的方法签名元数据生成）。链序明确：应用通知（外层）→ proceed → 库通知（内层）→ 目标。
+**方案 A（✅ 评审通过，采用）：应用侧包装代理（静态双层链）**。库照旧生成"库代理"（含库本地通知）；库为每个 proxied+public Bean 额外生成 pub 的 typed factory（返回 `SpringResult<Arc<dyn 首个可代理 trait>>`）；应用生成器对被应用通知命中的 imported Bean 生成**同名替换定义**：factory 先调库 typed factory 拿到库代理（inner），再包一层应用生成的包装代理 `XxxAppProxy { inner, chain, async_chain }`（trait impl 按 schema 2 的方法签名元数据生成）。链序明确：应用通知（外层）→ proceed → 库通知（内层）→ 目标。
 - 优点：不引入任何运行时 API，仍是"运行时只执行生成的工厂函数"；链顺序确定；库代理类型不必跨 crate 可见（typed factory 以 trait object 返回，生成代码内构造 trait object 不受 E0411 约束——那只校验 `#[bean]` 用户方法）。
 - 缺点：多一层 Arc 跳转；包装代理的 trait impl 在每个应用 crate 重复生成（来源同一份元数据，语义一致）。
 
@@ -713,7 +715,7 @@ M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为
 
 1. **切片 1（最小验收）**：同步通知 + 单 trait、无条件、proxied 库 Bean；schema 2 全量落地；单 workspace fixture（compile_proxy.rs 同款）"生成 → 可编译 → 运行行为与本地 AOP 一致"。
 2. **切片 2**：异步通知（`#[async_trait]` 库 trait + async 应用通知，复用 is_async 与双链）；E0240 / E0241 与多 trait Bean 的边界诊断。
-3. **切片 3（可选）**：条件透传（内置条件 JSON 重建）；`greeting-lib` 示例改造与 README AOP 章节更新。
+3. **切片 3（可选）**：条件透传（内置条件 JSON 重建）；`greeting-lib` 示例改造与 README AOP 章节更新（含「尽量少用跨库 AOP」的使用指引）。
 
 **涉及文件**：`crates/spring-codegen/src/{metadata,imports,resolve,emit}.rs`、`crates/spring-codegen/src/diagnostic.rs`（E0240 / E0241）、示例与测试（compile_proxy 增加跨 crate fixture）；CLI 无接口变化（库先 generate 的顺序约束文档化）。
 
@@ -766,7 +768,7 @@ M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为
 | M7 | P4-1 ~ P4-7（收编 P1-2、P2-4 日志） | ✅ 异步收尾与 Web 生产化：AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具、`Lazy<T>`、tracing 日志 |
 | M8 | P5-1 ~ P5-3（关闭 P3-2） | ✅ 配置与可观测性收尾：结构化事件字段与 `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动；完成后 P2/P3 全部关闭 |
 | M9 | P6 异步 AOP | ✅ 异步通知链与 `#[async_trait]` trait 代理（见 §4 P6 设计文档与 M9 落地结果） |
-| M10 | P7 工程与生态收尾 | ✅ 分支收敛、wiring 视图、`AdviceInfo.is_async`、编译级集成测试（修复非 `Copy` 参数代理缺陷）、跨 crate AOP 设计文档（§4 P7-5，待评审）、`serde_yaml_ng` 迁移、`W0202`；CI 暂缓（见 §4 P7 与「实施进度」M10 落地结果） |
+| M10 | P7 工程与生态收尾 | ✅ 分支收敛、wiring 视图、`AdviceInfo.is_async`、编译级集成测试（修复非 `Copy` 参数代理缺陷）、跨 crate AOP 设计文档（§4 P7-5，已评审通过方案 A）、`serde_yaml_ng` 迁移、`W0202`；CI 暂缓（见 §4 P7 与「实施进度」M10 落地结果） |
 
 **关键耦合点**：P2-1 的条件裁剪必须插在 `refresh` 之前，而 P0-3 的 Ready 屏障要求 refresh 之后才开放端口。因此建议 P0 阶段就把 `start()` 重排成显式阶段机，后续 P2-1 只是向 `resolve` 阶段插入一步，不必再改主流程。
 

@@ -181,7 +181,7 @@ cargo spring generate --manifest-path examples/hello-spring/Cargo.toml --report 
 ## 已知限制
 
 - 循环依赖：构造期真环生成期报 `E0230`；`Lazy<T>` 注入边不进创建图，全 lazy 环由 refresh 末尾的填充步骤解开。
-- AOP 对本地 trait 生效，同步与 `#[async_trait]` 异步方法都支持（通知与方法异步性需一致，`E0034`）；`#[bean]` 产出的 Bean 不参与代理。
+- AOP 对本地 trait 生效，同步与 `#[async_trait]` 异步方法都支持（通知与方法异步性需一致，`E0034`）；`#[bean]` 产出的 Bean 不参与代理。跨 crate（库导出 Bean）织入未实现，设计已评审（方案 A，见 improvement-plan §4 P7-5）——定位能力补齐，尽量少用，优先库自带 aspect 或本地 AOP。
 - 异步：所有 async 逻辑跑在同一个共享 runtime 上；`#[bean]` 方法返回 trait object 仍不允许（`E0411`），async Server/Runner 需以 stereotype 结构体实现；`AsyncMiddleware`（异步中间件链）暂缺，同步中间件包 async handler 时走 `spawn_blocking` 桥。
 - 条件没有 `expr:` 表达式引擎，用 `#[conditional]` 内置条件或 `FnCondition`。
 - YAML 配置需 `spring` 的 `yaml` feature（默认关）；日志可接 `tracing`（`tracing` feature 门控，EventBus 事件镜像并透传 wiring 字段）；装配决策已进运行时（`/api/wiring`、`BeanEvent.owner/candidates/selected`）。
