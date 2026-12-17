@@ -21,6 +21,7 @@
 | **M8**（P5-1 ~ P5-3，关闭 P3-2） | ✅ 已完成 | 结构化事件字段 + `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动（见下方 M8 落地结果）。P2 / P3 章节全部关闭 |
 | **M9**（P6 异步 AOP） | ✅ 已完成 | 异步通知链（`AsyncAdviceChain` / `AsyncProceedingJoinPoint`）、`#[async_trait]` trait 代理、异步性配对静态校验（`E0034`）、签名 `use` 导入限定（见下方 M9 落地结果） |
 | **M10**（P7 工程与生态收尾） | ✅ 已完成 | 分支地图收敛（master 唯一主干）、Dashboard wiring 视图、`AdviceInfo.is_async`、代理编译级集成测试（修复非 `Copy` 参数代理编译缺陷）、跨 crate AOP 设计文档（§4 P7-5，已评审通过方案 A）、`serde_yaml_ng` 迁移、`W0202` use 冲突警告；CI 按计划暂缓（见下方 M10 落地结果） |
+| **M11**（P7-5 跨 crate AOP，三个切片全做） | 🚧 进行中 | 按下方 P7-5 设计与「实施落地修正」实施：schema 2 元数据（trait 方法签名 / `definition_builders` / `typed_factory` / `destroy_fn` / 条件透传）、应用侧包装代理（双层链）、E0312 / E0313 边界诊断、示例与 README 更新 |
 
 M10 的落地结果（供后续对照）：
 
@@ -720,6 +721,15 @@ M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为
 **涉及文件**：`crates/spring-codegen/src/{metadata,imports,resolve,emit}.rs`、`crates/spring-codegen/src/diagnostic.rs`（E0240 / E0241）、示例与测试（compile_proxy 增加跨 crate fixture）；CLI 无接口变化（库先 generate 的顺序约束文档化）。
 
 **验收（切片 1）**：单 workspace 内"应用通知 + 库 Bean"可生成、可编译、运行行为与本地 AOP 一致（around 改写、before 计数、错误穿透）；旧 schema 1 库 + 应用通知 → E0240；不命中跨 crate 通知时，生成代码与 beans.json 除 schema 版本号外零 diff；codegen 与 compile_proxy 双层测试覆盖。
+
+##### 实施落地修正（M11 规划评审，2026-12-17）
+
+实施前核对代码时发现四处与上文设计的偏差，已按以下口径修正（随 M11 落地）：
+
+1. **诊断码改用 E0312 / E0313**：上文预留的 E0240 / E0241 实际已被占用（`resolve.rs` `validate_accessor_names` 的 accessor 名冲突与代理类型名冲突）。新码落 E03xx imports 语义域：**E0312** = 应用通知命中 schema 1 库 Bean（库元数据早于 trait 方法签名，提示重新生成库）；**E0313** = 应用通知命中多可代理 trait 的库 Bean（暂不支持，待后续切片透传全部 trait）。条件透传随切片 3 落地后，上文「条件库 Bean 拒绝（原 E0241）」不再需要——条件元数据随 schema 2 导出并在替换定义里重建。
+2. **typed factory 生成范围改为「所有 public + 可代理」**：上文写 "proxied+public"，但按评审定位，跨库 AOP 的主场景恰是「库没有任何 aspect、应用侧统一追加日志/计量」——只给被库通知过（`proxied=true`）的 Bean 生成会使主场景不可用。凡 public 且 `proxy_supported=true` 的库 Bean 均生成 typed factory；`inner` 为未代理实例或库代理，应用通知均可用。
+3. **typed factory 返回 `SpringResult<Arc<dyn Any + Send + Sync>>`**（上文写 `Arc<dyn Trait>`）：`#[pre_destroy]` 钩子以 erased 形态（`BeanInstance = Arc<dyn Any + Send + Sync>`）传递才能跨 crate 调用库侧销毁直通；应用侧按 beans.json 的 `effective_path` downcast 还原具体类型再协变为 `Arc<dyn Trait>`，与容器既有存储约定完全一致。配套新增 **`destroy_fn`**：带 `#[pre_destroy]` 的可代理 public Bean 额外导出 `pub fn __spring_destroy_N(&Arc<dyn Any + Send + Sync>)`（库内 downcast 后调用销毁，可访问 `pub(crate)` 方法），替换定义的 destroy 闭包经包装代理的 `inner_any` 字段转发。
+4. **逐 Bean 组装仅在命中时启用**：只有被应用通知命中的库才从 `definitions.extend(lib::definitions())` 切换为按 `definition_builders` 逐 Bean push（命中者替换为应用侧定义）；未命中的库保持 extend——「不命中时生成代码零 diff」的验收因此成立（beans.json 为 schema 版本与增量字段差异；库侧生成物 pub 化与 typed factory 属预期 diff）。
 
 #### P7-6 `serde_yaml` 依赖健康（S）
 
