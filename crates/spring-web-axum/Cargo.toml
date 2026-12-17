@@ -9,10 +9,32 @@ description = "Axum adapter starter for spring-web: serves a spring-web RouteTab
 [dependencies]
 spring = { path = "../spring" }
 spring-web = { path = "../spring-web" }
-axum.workspace = true
+# The workspace pins axum with `default-features = false` (so spring-grpc can
+# name tonic's `IntoResponse` bound without pulling axum's full default set);
+# this starter lists the default feature set explicitly, keeping today's
+# build behaviour unchanged.
+axum = { workspace = true, features = [
+    "form",
+    "http1",
+    "json",
+    "matched-path",
+    "original-uri",
+    "query",
+    "tokio",
+    "tower-log",
+    "tracing",
+] }
 futures-core.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 
+[features]
+# WebSocket upgrade support; off by default so default builds gain no new
+# dependencies (the YAML gating discipline). Enables axum's `ws` feature.
+ws = ["axum/ws"]
+
 [dev-dependencies]
 futures-core.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["macros"] }
+tokio-tungstenite.workspace = true

@@ -1753,6 +1753,7 @@ impl Scanner {
             }
         };
         let (path, middleware) = spec;
+        let is_ws = verb == "WS";
         if let Err(message) = validate_route_path(&path) {
             self.diagnostics
                 .push(Diagnostic::error("E0431", message).at(&raw.source));
@@ -1771,7 +1772,37 @@ impl Scanner {
             );
             return;
         }
-        if let Err(code) = validate_route_signature(&raw.sig) {
+        if is_ws {
+            // WS handlers own a whole session, not one request/response
+            // exchange: always async, and the session + upgrade-request pair
+            // replaces the single `Request` argument.
+            if raw.sig.asyncness.is_none() {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0433",
+                        format!(
+                            "`#[ws(\"{path}\")]` handler `{}` of bean `{bean_name}` must be an `async fn`; a WS handler owns a session, not one request/response exchange",
+                            raw.sig.ident
+                        ),
+                    )
+                    .at(&raw.source),
+                );
+                return;
+            }
+            if let Err(code) = validate_ws_route_signature(&raw.sig) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        code,
+                        format!(
+                            "`#[ws(\"{path}\")]` handler `{}` of bean `{bean_name}` must take `&self`, `Box<dyn WsSession>` and `Request` (the upgrade-request snapshot) and return `SpringResult<()>` without generics",
+                            raw.sig.ident
+                        ),
+                    )
+                    .at(&raw.source),
+                );
+                return;
+            }
+        } else if let Err(code) = validate_route_signature(&raw.sig) {
             self.diagnostics.push(
                 Diagnostic::error(
                     code,
@@ -2395,7 +2426,9 @@ fn parse_value_attr(attr: &Attribute) -> syn::Result<ValueSpec> {
     })
 }
 
-/// Route annotations recognised on controller methods: attr name → HTTP verb.
+/// Route annotations recognised on controller methods: attr name → verb.
+/// `WS` is not an HTTP verb — it upgrades the connection (on the wire still
+/// `GET` + `Upgrade`) into a WebSocket session.
 const ROUTE_ATTRS: &[(&str, &str)] = &[
     ("get", "GET"),
     ("post", "POST"),
@@ -2404,6 +2437,7 @@ const ROUTE_ATTRS: &[(&str, &str)] = &[
     ("patch", "PATCH"),
     ("head", "HEAD"),
     ("options", "OPTIONS"),
+    ("ws", "WS"),
 ];
 
 /// Parses `#[get("/users/{id}", middleware = "auth,logging")]` into the path
@@ -2503,6 +2537,65 @@ fn validate_route_signature(sig: &syn::Signature) -> Result<(), &'static str> {
     };
     let _ = outer;
     if type_last_ident(&inner).as_deref() != Some("Response") {
+        return Err("E0433");
+    }
+    Ok(())
+}
+
+/// Same contract as [`validate_route_signature`] but for `#[ws]` handlers:
+/// `&self`, `Box<dyn WsSession>`, `Request` (the upgrade-request snapshot)
+/// and `SpringResult<()>` — the return marks the end of the session.
+/// The `async fn` requirement is checked by the caller (its diagnostic is
+/// the one users hit first).
+fn validate_ws_route_signature(sig: &syn::Signature) -> Result<(), &'static str> {
+    if !sig.generics.params.is_empty() {
+        return Err("E0433");
+    }
+    let Some(receiver) = sig.receiver() else {
+        return Err("E0433");
+    };
+    if receiver.reference.is_none() || receiver.mutability.is_some() {
+        return Err("E0433");
+    }
+    let mut typed = 0;
+    let mut session_param = false;
+    let mut request_param = false;
+    for input in &sig.inputs {
+        if let syn::FnArg::Typed(pat_type) = input {
+            typed += 1;
+            if is_box_dyn_ws_session(&pat_type.ty) {
+                session_param = true;
+            }
+            if type_last_ident(&pat_type.ty).as_deref() == Some("Request") {
+                request_param = true;
+            }
+        }
+    }
+    if typed != 2 || !session_param || !request_param {
+        return Err("E0433");
+    }
+    // `SpringResult<()>` / `Result<(), _>`: the session handler returns the
+    // unit type, and returning ends the session. (Not
+    // `unwrap_result_like`, which only unwraps path-shaped inners.)
+    let ReturnType::Type(_, output) = &sig.output else {
+        return Err("E0433");
+    };
+    let Type::Path(output_path) = &**output else {
+        return Err("E0433");
+    };
+    let Some(segment) = output_path.path.segments.last() else {
+        return Err("E0433");
+    };
+    if segment.ident != "SpringResult" && segment.ident != "Result" {
+        return Err("E0433");
+    }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return Err("E0433");
+    };
+    let Some(syn::GenericArgument::Type(inner)) = args.args.first() else {
+        return Err("E0433");
+    };
+    if !matches!(inner, Type::Tuple(tuple) if tuple.elems.is_empty()) {
         return Err("E0433");
     }
     Ok(())
@@ -2918,6 +3011,41 @@ fn type_last_ident(ty: &Type) -> Option<String> {
             .map(|segment| segment.ident.to_string()),
         _ => None,
     }
+}
+
+/// Recognises the `Box<dyn WsSession>` injection shape of `#[ws]` handlers:
+/// a `Box` whose argument is a trait object over (any path to) `WsSession`.
+fn is_box_dyn_ws_session(ty: &Type) -> bool {
+    let Type::Path(path) = ty else {
+        return false;
+    };
+    let Some(segment) = path.path.segments.last() else {
+        return false;
+    };
+    if segment.ident != "Box" {
+        return false;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return false;
+    };
+    let Some(syn::GenericArgument::Type(inner)) = args.args.last() else {
+        return false;
+    };
+    let Type::TraitObject(trait_object) = inner else {
+        return false;
+    };
+    trait_object.bounds.iter().any(|bound| {
+        if let TypeParamBound::Trait(bound_trait) = bound {
+            bound_trait
+                .path
+                .segments
+                .last()
+                .map(|segment| segment.ident == "WsSession")
+                .unwrap_or(false)
+        } else {
+            false
+        }
+    })
 }
 
 fn module_type_path(module: &[String], ident: &Ident) -> String {

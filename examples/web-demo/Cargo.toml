@@ -8,7 +8,9 @@ license.workspace = true
 [dependencies]
 spring = { path = "../../crates/spring" }
 spring-web = { path = "../../crates/spring-web" }
-spring-web-axum = { path = "../../crates/spring-web-axum" }
+# `ws` enables the WebSocket upgrade adapter (default off in the starter, so
+# only demos that ask for it carry the upgrade machinery).
+spring-web-axum = { path = "../../crates/spring-web-axum", features = ["ws"] }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -306,6 +306,112 @@ impl AsyncMiddleware for AsyncTimingMiddleware {
     }
 }
 
+/// In-memory chat room: every WebSocket session joins one broadcast
+/// channel, and lines posted by any peer fan out to all of them. Built by a
+/// `#[bean]` factory so the channel exists exactly once at construction.
+pub struct ChatHub {
+    pub(crate) sender: tokio::sync::broadcast::Sender<String>,
+}
+
+impl ChatHub {
+    pub fn publish(&self, line: String) {
+        // No listeners yet is fine — the line is simply not retained.
+        let _ = self.sender.send(line);
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.sender.subscribe()
+    }
+}
+
+#[configuration]
+pub(crate) struct ChatConfig;
+
+impl ChatConfig {
+    #[bean]
+    pub(crate) fn chat_hub(&self) -> Arc<ChatHub> {
+        let (sender, _) = tokio::sync::broadcast::channel(64);
+        Arc::new(ChatHub { sender })
+    }
+}
+
+/// Handshake middleware for the chat route: declares the demo subprotocol on
+/// the `101` sentinel response. The adapter forwards the header to the
+/// upgrade negotiation, so clients offering `chat.v1` get it selected.
+/// (Middleware on a WS route scopes to the handshake — short-circuit here
+/// would reject the upgrade; per-frame handling lives in the session.)
+#[service]
+pub struct ChatProtocolMiddleware;
+
+impl Middleware for ChatProtocolMiddleware {
+    fn process(
+        &self,
+        request: Request,
+        next: &dyn Fn(Request) -> SpringResult<Response>,
+    ) -> SpringResult<Response> {
+        let response = next(request)?;
+        if response.status == 101 {
+            let mut response = response;
+            response.set_header("sec-websocket-protocol", "chat.v1");
+            return Ok(response);
+        }
+        Ok(response)
+    }
+}
+
+#[controller]
+pub struct ChatController {
+    #[inject]
+    pub(crate) hub: Arc<ChatHub>,
+    #[inject]
+    pub(crate) ctx: Arc<AppContext>,
+}
+
+impl ChatController {
+    /// Long-lived chat session. Peer frames and the room broadcast merge in
+    /// a `select` loop — the two-layer shutdown contract in action: the
+    /// handler observes container cancellation itself and closes with `1001`
+    /// (going away), while the adapter's drain budget remains the backstop
+    /// for sessions that ignore it.
+    #[ws("/ws/chat", middleware = "chatProtocolMiddleware")]
+    pub async fn chat(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<()> {
+        let _ = request;
+        let mut room = self.hub.subscribe();
+        self.hub.publish("[room] a peer joined".to_string());
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.ctx.cancelled_async() => {
+                    session.close(Some(1001)).await?;
+                    break;
+                }
+                frame = session.recv() => match frame {
+                    // `None` = peer closed; the close handshake completes.
+                    None | Some(Ok(WsMessage::Close(_))) => break,
+                    Some(Ok(WsMessage::Text(text))) => self.hub.publish(text),
+                    Some(Ok(_)) => {}
+                    Some(Err(error)) => return Err(error),
+                },
+                line = room.recv() => match line {
+                    Ok(text) => session.send(WsMessage::Text(text)).await?,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                        session
+                            .send(WsMessage::Text(format!("[room] missed {missed} lines")))
+                            .await?;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+            }
+        }
+        self.hub.publish("[room] a peer left".to_string());
+        Ok(())
+    }
+}
+
 #[configuration]
 pub(crate) struct WebConfig {
     #[value("spring.http.server.addr", default = ":9090")]

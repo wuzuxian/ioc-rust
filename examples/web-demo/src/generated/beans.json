@@ -233,6 +233,86 @@
       "type_path": "beans::AsyncTimingMiddleware"
     },
     {
+      "accessor": "generated::get_chat_config",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::ChatConfig",
+      "lazy": false,
+      "name": "chatConfig",
+      "primary": false,
+      "proxied": false,
+      "public": false,
+      "role": "configuration",
+      "scope": "singleton",
+      "source": "src/beans.rs:328:19",
+      "struct_name": "ChatConfig",
+      "traits": [],
+      "type_path": "beans::ChatConfig"
+    },
+    {
+      "accessor": "generated::get_chat_protocol_middleware",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::ChatProtocolMiddleware",
+      "lazy": false,
+      "name": "chatProtocolMiddleware",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:344:12",
+      "struct_name": "ChatProtocolMiddleware",
+      "traits": [],
+      "type_path": "beans::ChatProtocolMiddleware"
+    },
+    {
+      "accessor": "generated::get_chat_controller",
+      "config_keys": [],
+      "dependencies": [
+        "chatHub",
+        "appContext"
+      ],
+      "effective_path": "beans::ChatController",
+      "lazy": false,
+      "name": "chatController",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "controller",
+      "scope": "singleton",
+      "source": "src/beans.rs:363:12",
+      "struct_name": "ChatController",
+      "traits": [],
+      "type_path": "beans::ChatController",
+      "wiring": [
+        {
+          "candidates": [
+            "chatHub"
+          ],
+          "owner": "chatController",
+          "reason": "only candidate",
+          "requested": "type `ChatHub`",
+          "selected": [
+            "chatHub"
+          ],
+          "site": "field `hub`"
+        },
+        {
+          "candidates": [
+            "appContext"
+          ],
+          "owner": "chatController",
+          "reason": "builtin context bean",
+          "requested": "type `AppContext` (builtin)",
+          "selected": [
+            "appContext"
+          ],
+          "site": "field `ctx`"
+        }
+      ]
+    },
+    {
       "accessor": "generated::get_web_config",
       "config_keys": [
         "spring.http.server.addr",
@@ -247,7 +327,7 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:310:19",
+      "source": "src/beans.rs:416:19",
       "struct_name": "WebConfig",
       "traits": [],
       "type_path": "beans::WebConfig"
@@ -264,7 +344,7 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:341:19",
+      "source": "src/beans.rs:447:19",
       "struct_name": "AsyncConfig",
       "traits": [],
       "type_path": "beans::AsyncConfig"
@@ -281,10 +361,29 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:358:12",
+      "source": "src/beans.rs:464:12",
       "struct_name": "WarmupTasks",
       "traits": [],
       "type_path": "beans::WarmupTasks"
+    },
+    {
+      "accessor": "generated::get_chat_hub",
+      "config_keys": [],
+      "dependencies": [
+        "chatConfig"
+      ],
+      "effective_path": "beans::ChatHub",
+      "lazy": false,
+      "name": "chatHub",
+      "primary": false,
+      "proxied": false,
+      "public": false,
+      "role": "component",
+      "scope": "singleton",
+      "source": "src/beans.rs:332:19",
+      "struct_name": "ChatHub",
+      "traits": [],
+      "type_path": "beans::ChatHub"
     },
     {
       "accessor": "generated::get_http_server",
@@ -320,7 +419,7 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:326:19",
+      "source": "src/beans.rs:432:19",
       "struct_name": "AxumWebServer",
       "traits": [],
       "type_path": "spring_web_axum::AxumWebServer",
@@ -365,7 +464,7 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:347:25",
+      "source": "src/beans.rs:453:25",
       "struct_name": "RemoteClient",
       "traits": [],
       "type_path": "beans::RemoteClient"
@@ -375,8 +474,10 @@
       "config_keys": [],
       "dependencies": [
         "userController",
+        "chatController",
         "asyncTimingMiddleware",
-        "authMiddleware"
+        "authMiddleware",
+        "chatProtocolMiddleware"
       ],
       "effective_path": "spring_web::RouteTable",
       "lazy": false,
@@ -405,7 +506,11 @@
     "generated::__spring_definition_9",
     "generated::__spring_definition_10",
     "generated::__spring_definition_11",
-    "generated::__spring_definition_12"
+    "generated::__spring_definition_12",
+    "generated::__spring_definition_13",
+    "generated::__spring_definition_14",
+    "generated::__spring_definition_15",
+    "generated::__spring_definition_16"
   ],
   "definitions_path": "generated::definitions",
   "generator": "cargo-spring",

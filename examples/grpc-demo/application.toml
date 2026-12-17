@@ -1,0 +1,6 @@
+[spring.grpc.server]
+addr = ":50051"
+drain-timeout-ms = 500
+[spring.dashboard]
+enabled = true
+port = 9080

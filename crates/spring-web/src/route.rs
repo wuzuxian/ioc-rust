@@ -6,6 +6,28 @@ use std::sync::Arc;
 use crate::handler::{handler_fn, AsyncHandler, Handler};
 use crate::http::HttpMethod;
 use crate::middleware::{AsyncMiddleware, AsyncNext, Middleware};
+use crate::ws::WsHandler;
+
+/// What a route serves. HTTP routes answer request/response exchanges; a WS
+/// route upgrades the connection (on the wire still `GET` + `Upgrade`)
+/// and hands the socket to a [`WsHandler`] session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteKind {
+    Http,
+    Ws,
+}
+
+/// Route-level WebSocket options; only meaningful for [`RouteKind::Ws`].
+/// Subprotocols declared here are offered to the adapter's upgrade
+/// negotiation alongside any `sec-websocket-protocol` the handshake
+/// middleware chain produced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WsOptions {
+    pub subprotocols: Vec<String>,
+    /// Adapter-specific send buffer bound (axum's `max_write_buffer_size`);
+    /// `None` keeps the engine default.
+    pub max_write_buffer_size: Option<usize>,
+}
 
 /// What serves a route. Synchronous handlers are executed off the adapter's
 /// event loop (bridging an async tail with [`spring::async_rt::block_on`]
@@ -30,12 +52,20 @@ pub enum MiddlewareLayer {
 /// middleware chain wrapping it.
 #[derive(Clone)]
 pub struct RouteDef {
+    pub kind: RouteKind,
+    /// HTTP verb of the endpoint. WS routes are `GET` on the wire; the
+    /// generation-time duplicate check treats them as `GET` too.
     pub method: HttpMethod,
     /// Path template starting with `/`; parameters use `{name}` segments,
     /// e.g. `/users/{id}`.
     pub path: String,
     pub handler: RouteHandler,
-    /// Ordered so the first entry runs outermost.
+    /// The session handler, set exactly when [`RouteDef::kind`] is
+    /// [`RouteKind::Ws`].
+    pub ws_handler: Option<Arc<dyn WsHandler>>,
+    pub ws_options: WsOptions,
+    /// Ordered so the first entry runs outermost. On WS routes this chain
+    /// scopes to the handshake.
     pub middlewares: Vec<MiddlewareLayer>,
 }
 
@@ -58,11 +88,48 @@ impl RouteDef {
         handler: RouteHandler,
     ) -> Self {
         Self {
+            kind: RouteKind::Http,
             method,
             path: path.into(),
             handler,
+            ws_handler: None,
+            ws_options: WsOptions::default(),
             middlewares: Vec::new(),
         }
+    }
+
+    /// Declares a WebSocket endpoint at `path` (on the wire `GET` +
+    /// `Upgrade`). The handler runs for the whole session after the adapter
+    /// performs the upgrade; middleware attached below only scopes to the
+    /// handshake.
+    pub fn ws(path: impl Into<String>, handler: Arc<dyn WsHandler>) -> Self {
+        Self {
+            kind: RouteKind::Ws,
+            method: HttpMethod::Get,
+            path: path.into(),
+            handler: RouteHandler::Sync(Arc::new(HandshakeSentinel)),
+            ws_handler: Some(handler),
+            ws_options: WsOptions::default(),
+            middlewares: Vec::new(),
+        }
+    }
+
+    /// Subprotocols this WS endpoint accepts (first match wins during the
+    /// upgrade negotiation).
+    pub fn with_subprotocols(mut self, subprotocols: impl IntoIterator<Item = String>) -> Self {
+        self.ws_options.subprotocols = subprotocols.into_iter().collect();
+        self
+    }
+
+    /// Bounds the adapter's WebSocket send buffer (axum's
+    /// `max_write_buffer_size`).
+    pub fn with_max_write_buffer_size(mut self, size: usize) -> Self {
+        self.ws_options.max_write_buffer_size = Some(size);
+        self
+    }
+
+    pub fn is_ws(&self) -> bool {
+        self.kind == RouteKind::Ws
     }
 
     /// True when this route can be awaited natively on the event loop: an
@@ -186,6 +253,29 @@ impl RouteDef {
         })
     }
 
+    /// Blocking entry point for a WS route's handshake: the middleware
+    /// chain wraps the `101` sentinel tail, so the response is either the
+    /// sentinel (upgrade allowed) or a middleware short-circuit rejection.
+    /// Same dispatch rules as [`RouteDef::execute`]: async layers bridge
+    /// through the framework runtime, so callers must run it off their event
+    /// loop. Callers detect the sentinel by status (`101`).
+    pub fn execute_handshake(
+        &self,
+        request: crate::http::Request,
+    ) -> spring::SpringResult<crate::http::Response> {
+        debug_assert!(self.is_ws(), "handshake execution is for WS routes only");
+        self.execute(request)
+    }
+
+    /// Native async counterpart of [`RouteDef::execute_handshake`].
+    pub fn execute_handshake_async(
+        &self,
+        request: crate::http::Request,
+    ) -> spring::async_rt::BoxFuture<'static, spring::SpringResult<crate::http::Response>> {
+        debug_assert!(self.is_ws(), "handshake execution is for WS routes only");
+        self.execute_async(request)
+    }
+
     /// A synchronous view of this route: the sync handler itself, or the
     /// async handler bridged through [`spring::async_rt::block_on`].
     fn sync_handler(&self) -> Arc<dyn Handler> {
@@ -264,6 +354,22 @@ impl RouteDef {
 
     pub fn options_async(path: impl Into<String>, handler: Arc<dyn AsyncHandler>) -> Self {
         Self::new_async(HttpMethod::Options, path, handler)
+    }
+}
+
+/// The tail of a WS route's handshake chain: the `101 Switching Protocols`
+/// marker a middleware chain hands back when it permits the upgrade.
+/// [`RouteDef::ws`] installs it as the route's handler, so handshake
+/// execution reuses the ordinary chain machinery; the adapter inspects the
+/// status and proceeds with the engine upgrade on `101`.
+struct HandshakeSentinel;
+
+impl Handler for HandshakeSentinel {
+    fn handle(
+        &self,
+        _request: crate::http::Request,
+    ) -> spring::SpringResult<crate::http::Response> {
+        Ok(crate::Response::text(101, ""))
     }
 }
 
@@ -526,5 +632,50 @@ mod tests {
             response.headers().get_all("x-tag"),
             vec!["async-inner", "sync"]
         );
+    }
+
+    #[test]
+    fn ws_route_kind_and_handshake_sentinel() {
+        let handler: Arc<dyn crate::ws::WsHandler> = crate::ws::ws_handler_fn(
+            |_session: Box<dyn crate::ws::WsSession>, _request: Request| async move { Ok(()) },
+        );
+        let route = RouteDef::ws("/ws/echo", handler).with_subprotocols(["chat.v1".to_string()]);
+        assert!(route.is_ws());
+        assert_eq!(route.method, HttpMethod::Get);
+        assert_eq!(
+            route.ws_options,
+            crate::route::WsOptions {
+                subprotocols: vec!["chat.v1".to_string()],
+                max_write_buffer_size: None,
+            }
+        );
+
+        // Without middleware the handshake returns the 101 sentinel.
+        let response = route
+            .execute_handshake(Request::new(HttpMethod::Get, "/ws/echo"))
+            .unwrap();
+        assert_eq!(response.status, 101);
+    }
+
+    #[test]
+    fn ws_handshake_middleware_short_circuits_the_upgrade() {
+        struct Reject;
+        impl crate::middleware::Middleware for Reject {
+            fn process(
+                &self,
+                _request: Request,
+                _next: &dyn Fn(Request) -> SpringResult<crate::http::Response>,
+            ) -> SpringResult<crate::http::Response> {
+                Ok(crate::Response::error(401, "not authenticated"))
+            }
+        }
+        let handler: Arc<dyn crate::ws::WsHandler> = crate::ws::ws_handler_fn(
+            |_session: Box<dyn crate::ws::WsSession>, _request: Request| async move { Ok(()) },
+        );
+        let route = RouteDef::ws("/ws/guarded", handler).with_middleware(Arc::new(Reject));
+        let response = route
+            .execute_handshake(Request::new(HttpMethod::Get, "/ws/guarded"))
+            .unwrap();
+        assert_eq!(response.status, 401);
     }
 }

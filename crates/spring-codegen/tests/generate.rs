@@ -1894,6 +1894,341 @@ pub struct Guard;
     assert_error(&outcome(&directory), "E0434");
 }
 
+const WS_SOURCE: &str = r#"
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use spring::prelude::*;
+use spring_web::prelude::*;
+
+#[controller]
+pub struct ChatController;
+
+impl ChatController {
+    #[ws("/ws/chat")]
+    pub async fn chat(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<()> {
+        let _ = request;
+        while let Some(message) = session.recv().await {
+            match message? {
+                WsMessage::Text(text) => session.send(WsMessage::Text(text)).await?,
+                WsMessage::Close(_) => break,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    #[ws("/ws/guarded", middleware = "wsGuard")]
+    pub async fn guarded(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<()> {
+        let _ = session;
+        let _ = request;
+        Ok(())
+    }
+
+    #[get("/users/{id}")]
+    pub fn get_user(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+
+#[service]
+pub struct WsGuard;
+
+#[async_trait]
+impl AsyncMiddleware for WsGuard {
+    async fn process(&self, request: Request, next: AsyncNext) -> SpringResult<Response> {
+        next(request).await
+    }
+}
+"#;
+
+#[test]
+fn ws_routes_generate_ws_registrations() {
+    let directory = project(WS_SOURCE);
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("generated code"));
+
+    // WS routes register through RouteDef::ws with a ws_handler_fn adapter
+    // and keep the async session call chain.
+    assert!(code.contains("RouteDef::ws(\"/ws/chat\""), "{code}");
+    assert!(code.contains("spring_web::ws_handler_fn"), "{code}");
+    assert!(
+        code.contains(".chat(__spring_session,__spring_request).await"),
+        "{code}"
+    );
+    // The middleware chain scopes to the handshake.
+    assert!(code.contains("RouteDef::ws(\"/ws/guarded\""), "{code}");
+    assert!(
+        code.contains("Arc<dyn::spring_web::AsyncMiddleware>=ctx.require::<crate::beans::WsGuard>"),
+        "{code}"
+    );
+    assert!(
+        code.contains(".with_async_middleware(std::sync::Arc::clone(&__spring_mw_ws_guard))"),
+        "{code}"
+    );
+    // The controller joins the webRoutes dependencies like an HTTP route.
+    let web_routes = outcome
+        .beans
+        .iter()
+        .find(|bean| bean.name == "webRoutes")
+        .expect("webRoutes should be generated");
+    assert!(web_routes
+        .dependencies
+        .contains(&"chatController".to_string()));
+}
+
+#[test]
+fn wiring_report_lists_ws_routes() {
+    let directory = project(WS_SOURCE);
+    let outcome = outcome(&directory);
+    let report = outcome.report.expect("report should be generated");
+
+    assert!(report.contains("## Routes"), "{report}");
+    assert!(report.contains("| WS | `/ws/chat` |"), "{report}");
+    assert!(report.contains("| WS | `/ws/guarded` |"), "{report}");
+    assert!(report.contains("| GET | `/users/{id}` |"), "{report}");
+    assert!(report.contains("`wsGuard`"), "{report}");
+}
+
+#[test]
+fn builtin_app_context_is_injectable() {
+    let source = r#"
+use std::sync::Arc;
+
+use spring::prelude::*;
+
+#[service]
+pub struct SessionWatcher {
+    #[inject]
+    pub(crate) ctx: Arc<AppContext>,
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("generated code"));
+    assert!(
+        code.contains("ctx.require::<::spring::AppContext>(\"appContext\")?"),
+        "{code}"
+    );
+    // The decision is recorded in the wiring report.
+    let report = outcome.report.expect("report");
+    assert!(report.contains("appContext"), "{report}");
+    assert!(report.contains("builtin context bean"), "{report}");
+}
+
+#[test]
+fn ws_route_on_non_controller_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+use spring_web::WsMessage;
+use spring_web::WsSession;
+
+#[service]
+pub struct Thing;
+
+impl Thing {
+    #[ws("/things")]
+    pub async fn list(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<()> {
+        let _ = session;
+        let _ = request;
+        Ok(())
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0430");
+}
+
+#[test]
+fn ws_route_with_invalid_path_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+use spring_web::{WsMessage, WsSession};
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[ws("no-leading-slash")]
+    pub async fn list(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<()> {
+        let _ = session;
+        let _ = request;
+        Ok(())
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0431");
+}
+
+#[test]
+fn ws_route_conflicts_with_get_on_the_same_path() {
+    let source = r#"
+use spring::prelude::*;
+use spring_web::{WsMessage, WsSession};
+
+#[controller]
+pub struct First;
+
+impl First {
+    #[get("/shared")]
+    pub fn one(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+
+    #[ws("/shared")]
+    pub async fn two(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<()> {
+        let _ = session;
+        let _ = request;
+        Ok(())
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0432");
+}
+
+#[test]
+fn two_ws_routes_on_the_same_path_conflict() {
+    let source = r#"
+use spring::prelude::*;
+use spring_web::{WsMessage, WsSession};
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[ws("/room")]
+    pub async fn one(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<()> {
+        let _ = session;
+        let _ = request;
+        Ok(())
+    }
+
+    #[ws("/room")]
+    pub async fn two(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<()> {
+        let _ = session;
+        let _ = request;
+        Ok(())
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0432");
+}
+
+#[test]
+fn sync_ws_handler_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+use spring_web::{WsMessage, WsSession};
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[ws("/things")]
+    pub fn list(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<()> {
+        let _ = session;
+        let _ = request;
+        Ok(())
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0433");
+}
+
+#[test]
+fn ws_handler_with_http_signature_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[ws("/things")]
+    pub async fn list(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0433");
+}
+
+#[test]
+fn ws_handler_with_wrong_return_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+use spring_web::{Response, WsMessage, WsSession};
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[ws("/things")]
+    pub async fn list(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<Response> {
+        let _ = session;
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0433");
+}
+
 #[test]
 fn double_route_annotation_is_rejected() {
     let source = r#"

@@ -22,6 +22,16 @@
 | **M9**（P6 异步 AOP） | ✅ 已完成 | 异步通知链（`AsyncAdviceChain` / `AsyncProceedingJoinPoint`）、`#[async_trait]` trait 代理、异步性配对静态校验（`E0034`）、签名 `use` 导入限定（见下方 M9 落地结果） |
 | **M10**（P7 工程与生态收尾） | ✅ 已完成 | 分支地图收敛（master 唯一主干）、Dashboard wiring 视图、`AdviceInfo.is_async`、代理编译级集成测试（修复非 `Copy` 参数代理编译缺陷）、跨 crate AOP 设计文档（§4 P7-5，已评审通过方案 A）、`serde_yaml_ng` 迁移、`W0202` use 冲突警告；CI 按计划暂缓（见下方 M10 落地结果） |
 | **M11**（P7-5 跨 crate AOP，三个切片全做） | ✅ 已完成 | schema 2 元数据、应用侧包装代理（静态双层链）、typed factory / destroy 直通导出、条件透传、E0312 / E0313 边界诊断、跨 crate 编译级 fixture、hello-spring + greeting-lib 端到端示例（见下方 M11 落地结果） |
+| **M12**（P8 生态延伸） | ✅ 已完成 | gRPC starter（`crates/spring-grpc`，tonic 0.14，独立 `AsyncServer` Bean）与 WebSocket（`spring-web` 中立会话抽象 + `#[ws]` codegen + `spring-web-axum` `ws` feature 适配）；示例 `examples/grpc-demo` 与 web-demo `/ws/chat`（见下方 M12 落地结果） |
+
+M12 的落地结果（供后续对照）：
+
+- **P8-1 gRPC starter**（新 crate `crates/spring-grpc`，tonic 0.14 / prost 0.14）：`GrpcServer::builder(addr).add_service(..).drain_timeout(..).build()` 实现 `AsyncServer`；同步 `TcpListener::bind` 在构造期完成（端口冲突快速失败），`run` 走 `ready.trigger_and_wait_async()` 屏障后在 tonic 自己的传输上 `serve_with_incoming_shutdown`，关停 = `ctx.cancelled_async()` 或 `stop()` 触发 drain，预算到期 drop serve future（照搬 axum 适配器 select 模式）。`GrpcServerProperties::bind` 读 `spring.grpc.server.{addr,enabled,drain-timeout-ms}`。**依赖隔离**：tonic 仅进 `spring-grpc`，`cargo tree` 核对 web-demo / hello-spring 默认树零 tonic；`spring-web` 抽象层零新增依赖。crate 内自带 `proto/greeter.proto` + `build.rs`（tonic-prost-build），应用侧 proto 管线不进框架（方案 A，cargo-spring 零改动）。
+- **P8-2 WebSocket**：`spring-web` 新增中立会话协议（`WsMessage` / `WsSession` / `WsHandler` / `ws_handler_fn`，零新增依赖）与 `RouteKind::{Http,Ws}`、`RouteDef::ws`、`WsOptions`（子协议、`max_write_buffer_size`）及握手入口 `execute_handshake[_async]`（101 sentinel 复用既有中间件链，`Execution` 分派语义不变）。**codegen**：`#[ws]` 注解（pass-through）+ 签名校验（必须 `async fn`、`&self` + `Box<dyn WsSession>` + `Request`、返回 `SpringResult<()>`，复用 E0430/E0431/E0433 族文案）、E0432 查重按线上 verb（WS→GET，同路径 WS 与 GET 直接报重）、`webRoutes` 注册 `RouteDef::ws` + `ws_handler_fn`（controller 走 effective/代理类型，**WS handler 参与 AOP**）、`## Routes` 报告新增 `WS` 行。**适配**：`spring-web-axum` 增加默认关闭的 `ws` feature（`cargo tree` 核对默认树零 tungstenite）；启用后升级握手 + `AxumWsSession` 映射、握手中间件短路拒绝（非 101 → 不升级）、子协议协商（路由声明 + 中间件响应头两条通道）；未启用而表含 WS 路由 → 启动期指引错误（含 cargo 片段），不静默跳过；同路径 WS+GET / 双 WS 路由在 router 构建期拒绝。
+- **顺带补齐的缺口**：内置 `appContext` Bean 此前 README 声称可注入但 codegen 不识别（E0222）——resolver 增加内置回退，`Arc<AppContext>` 注入生成 `ctx.require::<::spring::AppContext>("appContext")?` 并记录 wiring 决策（`builtin context bean`）；WS 关停语义（handler 观察 `AppContext` 取消）依赖这条链路。`spring` prelude 导出 `ws` 注解。工作区 `axum` 改为 `default-features = false`（`spring-grpc` 需命名 tonic 的 `IntoResponse` bound），`spring-web-axum` 显式列出既有默认 feature 集，构建行为不变。
+- **测试**：`spring-grpc`（4 单元 + 6 集成：unary、server-streaming、Ready 屏障、drain 预算切断挂起流、bind 冲突快速失败、空服务拒绝、`builder().runtime(handle)` 统一 runtime 适配器场景）；`spring-web`（3 新：会话驱动、`RouteKind::Ws` + 101 sentinel、握手中间件短路）；codegen（10 新：WS 注册/报告、E0430/E0431/E0432 三例、sync 与签名错误 E0433 两例、内置 AppContext）；`spring-web-axum`（默认构建 1 项指引错误 + `ws` 构建 6 项集成：echo 文本/二进制、握手拒绝、断开传播、请求快照 params+headers、子协议协商、开连接 drain 收口）；`grpc-demo` 端到端（容器构造 Bean → unary + streaming 往返 → 优雅关停）。
+- **示例**：`examples/grpc-demo`（proto-first + `#[bean(server)]` + `#[tokio::main]` 统一 runtime + `Runner` 探针）；web-demo `/ws/chat`（`ChatHub` 广播房间 + `ChatProtocolMiddleware` 声明子协议 + handler 内 `ctx.cancelled_async()` 观 `1001` 关闭 + 广播滞后提示）。真实冒烟：grpc-demo 起服、读配置、SIGINT 干净退出；web-demo 两个 websocket 客户端协商 `chat.v1`、加入/消息/离开广播全部到达。
+- 验证：`cargo test --workspace`（287 项）、`cargo fmt --all`、`cargo clippy --workspace --all-targets` 零警告；示例重新生成（web-demo 因新增 chat Bean/WS 路由有预期 diff，hello-spring 零 diff）。
 
 M11 的落地结果（供后续对照）：
 
@@ -756,11 +766,11 @@ M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为
 
 #### P7-8 生态延伸项（按需立项，不排期）
 
-维持原计划定位，列出备忘，每个动手前先出独立设计：**gRPC starter 与 WebSocket 已出设计（见 §4 P8，M12 候选，待评审）**；其余备忘：Dashboard SSE 事件流（`/api/events` 流式化）、每请求 scope（prototype 请求级缓存）、`/metrics` 端点（对接 Prometheus 文本格式）。另有两项**需求拉动**的评估注记：同步 advice 桥接 async 方法的 `block_in_place` 方案（见 P6 的 E0034 取舍，仅在真实需求出现时评估）；`AsyncMiddleware` 之外的异步 Server/Runner Bean `#[bean(server)]` 导出（M6 起挂账）。
+维持原计划定位，列出备忘，每个动手前先出独立设计：**gRPC starter 与 WebSocket 已于 M12 落地（见 §4 P8 与「实施进度」M12）**；其余备忘：Dashboard SSE 事件流（`/api/events` 流式化）、每请求 scope（prototype 请求级缓存）、`/metrics` 端点（对接 Prometheus 文本格式）。另有两项**需求拉动**的评估注记：同步 advice 桥接 async 方法的 `block_in_place` 方案（见 P6 的 E0034 取舍，仅在真实需求出现时评估）；`AsyncMiddleware` 之外的异步 Server/Runner Bean `#[bean(server)]` 导出（M6 起挂账）。
 
 ---
 
-### P8：生态延伸设计——gRPC starter 与 WebSocket（M12 候选，设计文档，待评审）
+### P8：生态延伸设计——gRPC starter 与 WebSocket（M12，已落地）
 
 P7-8 备忘中需求最明确的两项，按「动手前先出独立设计」的流程成文。两项互相独立，可分开评审与实施；本节为设计文档，评审通过后再排期。
 
@@ -890,7 +900,7 @@ pub trait WsHandler: Send + Sync {
 | M9 | P6 异步 AOP | ✅ 异步通知链与 `#[async_trait]` trait 代理（见 §4 P6 设计文档与 M9 落地结果） |
 | M10 | P7 工程与生态收尾 | ✅ 分支收敛、wiring 视图、`AdviceInfo.is_async`、编译级集成测试（修复非 `Copy` 参数代理缺陷）、跨 crate AOP 设计文档（§4 P7-5，已评审通过方案 A）、`serde_yaml_ng` 迁移、`W0202`；CI 暂缓（见 §4 P7 与「实施进度」M10 落地结果） |
 | M11 | P7-5 跨 crate AOP（三个切片） | ✅ schema 2 元数据、应用侧包装代理（静态双层链）、typed factory / destroy 直通、条件透传、E0312 / E0313 边界诊断、跨 crate 编译级 fixture、hello-spring 端到端示例（见「实施进度」M11 落地结果） |
-| M12（候选） | P8 生态延伸（评审通过后拆分排期） | gRPC starter（`spring-grpc` / tonic）与 WebSocket（中立会话抽象 + axum `ws` 适配），设计见 §4 P8 |
+| M12 | P8 生态延伸 | ✅ 已完成：gRPC starter（`spring-grpc` / tonic）与 WebSocket（中立会话抽象 + axum `ws` 适配），见 §4 P8 与「实施进度」M12 落地结果 |
 
 **关键耦合点**：P2-1 的条件裁剪必须插在 `refresh` 之前，而 P0-3 的 Ready 屏障要求 refresh 之后才开放端口。因此建议 P0 阶段就把 `start()` 重排成显式阶段机，后续 P2-1 只是向 `resolve` 阶段插入一步，不必再改主流程。
 

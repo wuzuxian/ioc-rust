@@ -1,0 +1,157 @@
+{
+  "beans": [
+    {
+      "accessor": "generated::get_greeting_counter",
+      "config_keys": [
+        "grpc-demo.greeting-prefix"
+      ],
+      "dependencies": [],
+      "effective_path": "GreetingCounter",
+      "lazy": false,
+      "name": "greetingCounter",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/main.rs:24:12",
+      "struct_name": "GreetingCounter",
+      "traits": [],
+      "type_path": "GreetingCounter"
+    },
+    {
+      "accessor": "generated::get_greeter_service",
+      "config_keys": [],
+      "dependencies": [
+        "greetingCounter"
+      ],
+      "effective_path": "GreeterImpl",
+      "lazy": false,
+      "name": "greeterService",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/main.rs:30:12",
+      "struct_name": "GreeterImpl",
+      "traits": [],
+      "type_path": "GreeterImpl",
+      "wiring": [
+        {
+          "candidates": [
+            "greetingCounter"
+          ],
+          "owner": "greeterService",
+          "reason": "only candidate",
+          "requested": "type `GreetingCounter`",
+          "selected": [
+            "greetingCounter"
+          ],
+          "site": "field `counter`"
+        }
+      ]
+    },
+    {
+      "accessor": "generated::get_grpc_config",
+      "config_keys": [
+        "spring.grpc.server.addr",
+        "spring.grpc.server.drain-timeout-ms"
+      ],
+      "dependencies": [],
+      "effective_path": "GrpcConfig",
+      "lazy": false,
+      "name": "grpcConfig",
+      "primary": false,
+      "proxied": false,
+      "public": false,
+      "role": "configuration",
+      "scope": "singleton",
+      "source": "src/main.rs:85:19",
+      "struct_name": "GrpcConfig",
+      "traits": [],
+      "type_path": "GrpcConfig"
+    },
+    {
+      "accessor": "generated::get_startup_report",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "StartupReport",
+      "lazy": false,
+      "name": "startupReport",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/main.rs:117:12",
+      "struct_name": "StartupReport",
+      "traits": [],
+      "type_path": "StartupReport"
+    },
+    {
+      "accessor": "generated::get_grpc_server",
+      "condition": {
+        "children": [
+          {
+            "child": {
+              "key": "spring.grpc.server.enabled",
+              "kind": "property",
+              "value": null
+            },
+            "kind": "not"
+          },
+          {
+            "key": "spring.grpc.server.enabled",
+            "kind": "property",
+            "value": "true"
+          }
+        ],
+        "kind": "any"
+      },
+      "config_keys": [],
+      "dependencies": [
+        "greeterService",
+        "grpcConfig"
+      ],
+      "effective_path": "spring::AsyncServer",
+      "lazy": false,
+      "name": "grpcServer",
+      "primary": false,
+      "proxied": false,
+      "public": false,
+      "role": "component",
+      "scope": "singleton",
+      "source": "src/main.rs:99:19",
+      "struct_name": "AsyncServer",
+      "traits": [],
+      "type_path": "spring::AsyncServer",
+      "wiring": [
+        {
+          "candidates": [
+            "greeterService"
+          ],
+          "owner": "grpcServer",
+          "reason": "only candidate",
+          "requested": "type `GreeterImpl`",
+          "selected": [
+            "greeterService"
+          ],
+          "site": "parameter 1 of `grpc_server`"
+        }
+      ]
+    }
+  ],
+  "definition_builders": [
+    "generated::__spring_definition_0",
+    "generated::__spring_definition_1",
+    "generated::__spring_definition_2",
+    "generated::__spring_definition_3",
+    "generated::__spring_definition_4"
+  ],
+  "definitions_path": "generated::definitions",
+  "generator": "cargo-spring",
+  "module": "generated",
+  "package": "grpc-demo",
+  "schema": 2
+}

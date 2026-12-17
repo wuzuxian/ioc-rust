@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package greeter;
+
+// Test-only service exercised by the crate's integration tests: one unary
+// RPC and one server-streaming RPC cover both request/response shapes the
+// starter has to carry.
+service Greeter {
+  rpc SayHello(HelloRequest) returns (HelloReply);
+  rpc LotsOfReplies(HelloRequest) returns (stream HelloReply);
+}
+
+message HelloRequest {
+  string name = 1;
+}
+
+message HelloReply {
+  string message = 1;
+}

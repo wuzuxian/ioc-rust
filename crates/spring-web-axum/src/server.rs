@@ -15,7 +15,7 @@ use spring::lifecycle::{AppContext, ReadySignal, Server};
 use spring::{SpringError, SpringResult};
 use spring_web::{
     default_error_response, percent_decode, ErrorEncoder, HttpMethod, Request, Response, RouteDef,
-    RouteTable,
+    RouteKind, RouteTable,
 };
 
 /// Maximum accepted request body (16 MiB), matching typical JSON payloads.
@@ -151,7 +151,7 @@ impl Server for AxumWebServer {
             })
         })?;
 
-        let app = build_router(self.routes.clone(), self.error_encoder.clone());
+        let app = build_router(self.routes.clone(), self.error_encoder.clone())?;
         let shutdown = self.shutdown.clone();
         let cancelled_ctx = ctx.clone();
         // Completes when graceful drain starts; a `watch` lets the serve
@@ -209,7 +209,15 @@ impl Server for AxumWebServer {
 
 /// Translates the framework-neutral route table into an axum router. Routes
 /// sharing the same path template are merged into one `MethodRouter`.
-fn build_router(routes: Arc<RouteTable>, error_encoder: Option<Arc<dyn ErrorEncoder>>) -> Router {
+///
+/// WebSocket routes ([`RouteKind::Ws`]) ride the same table and register on
+/// the `GET` verb (the upgrade travels on a GET). Without the crate's `ws`
+/// feature a table containing WS routes fails here with a guiding error —
+/// startup refuses silently dropping routes.
+fn build_router(
+    routes: Arc<RouteTable>,
+    error_encoder: Option<Arc<dyn ErrorEncoder>>,
+) -> SpringResult<Router> {
     let mut grouped: std::collections::HashMap<String, Vec<RouteDef>> =
         std::collections::HashMap::new();
     for route in routes.routes() {
@@ -221,50 +229,103 @@ fn build_router(routes: Arc<RouteTable>, error_encoder: Option<Arc<dyn ErrorEnco
 
     let mut router = Router::new();
     for (path, defs) in grouped {
+        let ws_defs: Vec<&RouteDef> = defs.iter().filter(|def| def.is_ws()).collect();
+        if !ws_defs.is_empty() {
+            #[cfg(not(feature = "ws"))]
+            {
+                let _ = ws_defs;
+                return Err(SpringError::Server {
+                    name: "web".to_string(),
+                    message: format!(
+                        "route table contains WebSocket route `{path}` but spring-web-axum was \
+                         built without its `ws` feature; enable it with \
+                         `spring-web-axum = {{ features = [\"ws\"] }}`"
+                    ),
+                });
+            }
+            #[cfg(feature = "ws")]
+            {
+                if ws_defs.len() > 1 {
+                    return Err(SpringError::Server {
+                        name: "web".to_string(),
+                        message: format!(
+                            "route table declares {} WebSocket routes on `{path}`; one endpoint \
+                             can host exactly one WS session handler",
+                            ws_defs.len()
+                        ),
+                    });
+                }
+                if defs
+                    .iter()
+                    .any(|def| def.kind == RouteKind::Http && def.method == HttpMethod::Get)
+                {
+                    return Err(SpringError::Server {
+                        name: "web".to_string(),
+                        message: format!(
+                            "route table declares both GET and WebSocket routes on `{path}`; \
+                             the upgrade rides on GET, so the two cannot coexist"
+                        ),
+                    });
+                }
+            }
+        }
+
         let error_encoder_for_path = error_encoder.clone();
         let mut method_router = MethodRouter::new();
         for def in defs {
             let route = Arc::new(def);
             // Cloned per definition: only one verb arm captures it.
             let error_encoder = error_encoder_for_path.clone();
-            method_router = match route.method {
-                HttpMethod::Get => {
+            method_router = match (&route.kind, &route.method) {
+                (RouteKind::Ws, _) => {
+                    #[cfg(not(feature = "ws"))]
+                    {
+                        let _ = &route;
+                        unreachable!("WS routes were rejected above without the ws feature")
+                    }
+                    #[cfg(feature = "ws")]
+                    method_router.get(move |params: RawPathParams, ws, request: AxumRequest| {
+                        let route = route.clone();
+                        async move { serve_ws_route(route, error_encoder, params, ws, request).await }
+                    })
+                }
+                (_, HttpMethod::Get) => {
                     method_router.get(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
                         async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
-                HttpMethod::Post => {
+                (_, HttpMethod::Post) => {
                     method_router.post(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
                         async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
-                HttpMethod::Put => {
+                (_, HttpMethod::Put) => {
                     method_router.put(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
                         async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
-                HttpMethod::Delete => {
+                (_, HttpMethod::Delete) => {
                     method_router.delete(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
                         async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
-                HttpMethod::Patch => {
+                (_, HttpMethod::Patch) => {
                     method_router.patch(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
                         async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
-                HttpMethod::Head => {
+                (_, HttpMethod::Head) => {
                     method_router.head(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
                         async move { serve_route(route, error_encoder, params, request).await }
                     })
                 }
-                HttpMethod::Options => {
+                (_, HttpMethod::Options) => {
                     method_router.options(move |params: RawPathParams, request: AxumRequest| {
                         let route = route.clone();
                         async move { serve_route(route, error_encoder, params, request).await }
@@ -276,7 +337,7 @@ fn build_router(routes: Arc<RouteTable>, error_encoder: Option<Arc<dyn ErrorEnco
     }
 
     router = router.fallback(|| async { to_axum_response(Response::error(404, "not found")) });
-    router
+    Ok(router)
 }
 
 /// Converts the axum request into the neutral [`Request`], runs the route
@@ -361,5 +422,104 @@ fn to_axum_response(mut response: Response) -> AxumResponse {
             .status(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
             .body(axum::body::Body::from(Vec::new()))
             .expect("static fallback response is valid")
+    })
+}
+
+/// Serves a WebSocket route: runs the handshake middleware chain (whose tail
+/// is the neutral `101` sentinel), then upgrades and drives the session
+/// handler to completion.
+///
+/// Middleware scoping: the chain sees the upgrade request as an ordinary
+/// `Request -> Response` exchange; a short-circuit response (any non-`101`
+/// status, including error-encoded handler failures) is returned to the
+/// client and no upgrade happens. Per-frame interception is deliberately not
+/// part of the protocol — sessions handle that themselves.
+#[cfg(feature = "ws")]
+async fn serve_ws_route(
+    route: Arc<RouteDef>,
+    error_encoder: Option<Arc<dyn ErrorEncoder>>,
+    params: RawPathParams,
+    ws: axum::extract::ws::WebSocketUpgrade,
+    request: AxumRequest,
+) -> AxumResponse {
+    let path = percent_decode(request.uri().path(), false);
+    let raw_query = request.uri().query().unwrap_or("").to_string();
+
+    // Snapshot of the upgrade request the handler receives: headers, path
+    // params and query are available, the body is empty (there is none
+    // before an upgrade).
+    let mut snapshot = Request::new(HttpMethod::Get, path).with_raw_query(raw_query);
+    for (name, value) in request.headers() {
+        if let Ok(value) = value.to_str() {
+            snapshot = snapshot.with_header(name.as_str(), value);
+        }
+    }
+    // RawPathParams values are percent-encoded; decode before exposing.
+    for (key, value) in params.iter() {
+        snapshot = snapshot.with_path_param(key, percent_decode(value, false));
+    }
+
+    let encode_error = |error: &spring::SpringError| match &error_encoder {
+        Some(encoder) => encoder.encode(error),
+        None => default_error_response(error),
+    };
+    // The handshake chain's tail is a synchronous `101` sentinel (the
+    // handler installed by `RouteDef::ws`), so the dispatch always lands on
+    // the blocking path — async middleware layers bridge through the
+    // framework runtime exactly like they do around sync HTTP handlers.
+    // The chain works on a copy of the snapshot: middleware-added extensions
+    // stay in the handshake phase and are not visible to the session.
+    let route_for_chain = route.clone();
+    let chain_request = snapshot.clone();
+    let response =
+        match tokio::task::spawn_blocking(move || route_for_chain.execute_handshake(chain_request))
+            .await
+        {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => encode_error(&error),
+            Err(join_error) => Response::error(500, format!("handshake task failed: {join_error}")),
+        };
+
+    if response.status != 101 {
+        // Short-circuited (or failed): the client gets an ordinary HTTP
+        // response and no upgrade happens.
+        return to_axum_response(response);
+    }
+
+    let mut ws = ws;
+    // Route-declared subprotocols, plus any `sec-websocket-protocol` the
+    // handshake chain produced on the sentinel response (the middleware
+    // channel for negotiation). axum picks the first client-offered protocol
+    // the server also accepts.
+    let mut protocols = route.ws_options.subprotocols.clone();
+    if let Some(negotiated) = response.headers().get("sec-websocket-protocol") {
+        protocols.extend(
+            negotiated
+                .split(',')
+                .map(|protocol| protocol.trim().to_string())
+                .filter(|protocol| !protocol.is_empty()),
+        );
+    }
+    if !protocols.is_empty() {
+        ws = ws.protocols(protocols);
+    }
+    if let Some(max_write_buffer_size) = route.ws_options.max_write_buffer_size {
+        ws = ws.max_write_buffer_size(max_write_buffer_size);
+    }
+
+    let handler = route
+        .ws_handler
+        .clone()
+        .expect("ws route carries a handler");
+    ws.on_upgrade(move |socket| async move {
+        let session: Box<dyn spring_web::WsSession> =
+            Box::new(crate::ws::AxumWsSession::new(socket));
+        // Returning — Ok or Err — ends the session: the socket drops and the
+        // close handshake completes. After the 101 nothing can be sent to
+        // the peer about a handler failure, so the error is only surfaced on
+        // the server side.
+        if let Err(error) = handler.handle(session, snapshot).await {
+            eprintln!("[spring-web] websocket handler failed: {error}");
+        }
     })
 }

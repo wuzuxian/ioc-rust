@@ -11,6 +11,6 @@ pub mod prelude {
         after, after_returning, after_throwing, around, aspect, autowired, bean, before, component,
         conditional, config_properties, configuration, controller, delete, get, head, lazy,
         options, order, patch, pointcut, post, post_construct, pre_destroy, primary, put,
-        repository, scope, service, SpringBean,
+        repository, scope, service, ws, SpringBean,
     };
 }

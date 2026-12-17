@@ -47,6 +47,7 @@ pub mod http;
 pub mod middleware;
 pub mod props;
 pub mod route;
+pub mod ws;
 
 pub mod encoder;
 
@@ -57,9 +58,10 @@ pub use http::{BodyStream, Request, Response};
 pub use middleware::{chain_async, AsyncMiddleware, AsyncNext, Middleware};
 pub use props::HttpServerProperties;
 pub use route::{
-    path_param_names, validate_path, MiddlewareLayer, RouteDef, RouteHandler, RouteTable,
-    RouteTableBuilder,
+    path_param_names, validate_path, MiddlewareLayer, RouteDef, RouteHandler, RouteKind,
+    RouteTable, RouteTableBuilder, WsOptions,
 };
+pub use ws::{ws_handler_fn, FnWsHandler, WsHandler, WsMessage, WsSession};
 
 /// Generated-code-friendly prelude.
 pub mod prelude {
@@ -68,6 +70,7 @@ pub mod prelude {
     pub use crate::http::{HttpMethod, Request, Response};
     pub use crate::middleware::{AsyncMiddleware, AsyncNext, Middleware};
     pub use crate::props::HttpServerProperties;
-    pub use crate::route::{RouteDef, RouteHandler, RouteTable};
+    pub use crate::route::{RouteDef, RouteHandler, RouteKind, RouteTable, WsOptions};
+    pub use crate::ws::{ws_handler_fn, WsHandler, WsMessage, WsSession};
     pub use spring::prelude::*;
 }

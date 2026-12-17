@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package greeter;
+
+// Demo service: a unary greeting plus a server-streaming countdown, covering
+// both request/response shapes the starter carries.
+service Greeter {
+  rpc SayHello(HelloRequest) returns (HelloReply);
+  rpc Countdown(CountdownRequest) returns (stream HelloReply);
+}
+
+message HelloRequest {
+  string name = 1;
+}
+
+message CountdownRequest {
+  uint32 from = 1;
+}
+
+message HelloReply {
+  string message = 1;
+}

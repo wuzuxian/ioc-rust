@@ -110,7 +110,16 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
     let mut seen: HashMap<(&str, &str), &str> = HashMap::new();
     for bean in &model.beans {
         for route in &bean.routes {
-            let key = (route.method.as_str(), route.path.as_str());
+            // A WS route occupies the same endpoint as a GET: the upgrade
+            // travels on a GET. Conflicts are keyed on that effective verb,
+            // so `#[ws("/chat")]` vs `#[get("/chat")]` (and two WS routes on
+            // one path) both report as duplicates.
+            let conflict_method = if route.method == "WS" {
+                "GET"
+            } else {
+                route.method.as_str()
+            };
+            let key = (conflict_method, route.path.as_str());
             if let Some(previous) = seen.get(&key) {
                 diagnostics.push(
                     Diagnostic::error(
@@ -263,18 +272,6 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
         for route in &controller.routes {
             let handler = &route.handler;
             let path_literal = LitStr::new(&route.path, Span::call_site());
-            let verb = match route.method.as_str() {
-                "GET" => quote!(get),
-                "POST" => quote!(post),
-                "PUT" => quote!(put),
-                "DELETE" => quote!(delete),
-                "PATCH" => quote!(patch),
-                "HEAD" => quote!(head),
-                "OPTIONS" => quote!(options),
-                other => {
-                    unreachable!("route verbs are validated at scan time: {other}")
-                }
-            };
             let mut with_middleware = Vec::new();
             for name in &route.middleware {
                 let var = format_ident!("__spring_mw_{}", snake_case(name));
@@ -289,37 +286,74 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
                 };
                 with_middleware.push(layer);
             }
-            let registration = if route.is_async {
-                let verb = format_ident!("{verb}_async");
-                // The returned future must own its controller handle, so the
-                // closure clones the Arc into an `async move` block.
+            // WS routes are always async (validated at scan time): the
+            // controller method receives the session and the upgrade-request
+            // snapshot and runs until the session ends. The controller is
+            // injected through its effective (proxied) type, so WS handlers
+            // participate in AOP exactly like route handlers.
+            let registration = if route.method == "WS" {
                 quote! {
-                    ::spring_web::RouteDef::#verb(
+                    ::spring_web::RouteDef::ws(
                         #path_literal,
-                        ::spring_web::async_handler_fn({
+                        ::spring_web::ws_handler_fn({
                             let __spring_controller = std::sync::Arc::clone(&__spring_controller);
-                            move |__spring_request| {
+                            move |__spring_session, __spring_request| {
                                 let __spring_controller =
                                     std::sync::Arc::clone(&__spring_controller);
                                 async move {
-                                    __spring_controller.#handler(__spring_request).await
+                                    __spring_controller
+                                        .#handler(__spring_session, __spring_request)
+                                        .await
                                 }
                             }
                         }),
                     )
                 }
             } else {
-                let verb = format_ident!("{verb}");
-                quote! {
-                    ::spring_web::RouteDef::#verb(
-                        #path_literal,
-                        ::spring_web::handler_fn({
-                            let __spring_controller = std::sync::Arc::clone(&__spring_controller);
-                            move |__spring_request| {
-                                __spring_controller.#handler(__spring_request)
-                            }
-                        }),
-                    )
+                let verb = match route.method.as_str() {
+                    "GET" => quote!(get),
+                    "POST" => quote!(post),
+                    "PUT" => quote!(put),
+                    "DELETE" => quote!(delete),
+                    "PATCH" => quote!(patch),
+                    "HEAD" => quote!(head),
+                    "OPTIONS" => quote!(options),
+                    other => {
+                        unreachable!("route verbs are validated at scan time: {other}")
+                    }
+                };
+                if route.is_async {
+                    let verb = format_ident!("{verb}_async");
+                    // The returned future must own its controller handle, so the
+                    // closure clones the Arc into an `async move` block.
+                    quote! {
+                        ::spring_web::RouteDef::#verb(
+                            #path_literal,
+                            ::spring_web::async_handler_fn({
+                                let __spring_controller = std::sync::Arc::clone(&__spring_controller);
+                                move |__spring_request| {
+                                    let __spring_controller =
+                                        std::sync::Arc::clone(&__spring_controller);
+                                    async move {
+                                        __spring_controller.#handler(__spring_request).await
+                                    }
+                                }
+                            }),
+                        )
+                    }
+                } else {
+                    let verb = format_ident!("{verb}");
+                    quote! {
+                        ::spring_web::RouteDef::#verb(
+                            #path_literal,
+                            ::spring_web::handler_fn({
+                                let __spring_controller = std::sync::Arc::clone(&__spring_controller);
+                                move |__spring_request| {
+                                    __spring_controller.#handler(__spring_request)
+                                }
+                            }),
+                        )
+                    }
                 }
             };
             route_calls.push(quote! {
@@ -1678,6 +1712,23 @@ impl<'a> DependencyResolver<'a> {
         } else if let Some(concrete) = &dependency.concrete {
             let candidates = self.by_struct.get(concrete).cloned().unwrap_or_default();
             if candidates.is_empty() {
+                // The built-in root context (registered by spring-core as
+                // `appContext` before refresh) is injectable without a
+                // scanned bean; runtime `require` resolves it directly.
+                if concrete == "AppContext" {
+                    self.record(
+                        site,
+                        "type `AppContext` (builtin)".to_string(),
+                        vec!["appContext".to_string()],
+                        vec!["appContext".to_string()],
+                        "builtin context bean",
+                    );
+                    return ResolvedDependency {
+                        expression: quote!(ctx.require::<::spring::AppContext>("appContext")?),
+                        targets: vec!["appContext".to_string()],
+                        lazy: false,
+                    };
+                }
                 if dependency.optional {
                     self.record(
                         site,

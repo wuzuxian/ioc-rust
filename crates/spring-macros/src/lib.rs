@@ -104,5 +104,6 @@ passthrough_annotations!(
 
 // Route annotations. Pure pass-through like every other method-level
 // annotation: `cargo spring generate` reads the attribute text from the
-// source files and emits the route table.
-passthrough_annotations!(get, post, put, delete, patch, head, options);
+// source files and emits the route table. `ws` upgrades the connection to a
+// WebSocket session instead of answering one request/response exchange.
+passthrough_annotations!(get, post, put, delete, patch, head, options, ws);

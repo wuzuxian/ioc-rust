@@ -123,11 +123,12 @@ cargo spring init demo --framework-path /path/to/ioc-rust/crates/spring
 
 ## 示例项目
 
-示例由四个 crate 组成：
+示例由五个 crate 组成：
 
 - `examples/greeting-lib`：导出 `GreetingRepository` Bean 的库
 - `examples/hello-spring`：应用，注入库中的 Repository，并演示构造器注入、配置、原型作用域、生命周期和 AOP
-- `examples/web-demo`：Web MVC 示例——`#[controller]` + 路由注解 + `spring-web-axum` starter，`cargo spring dev --manifest-path examples/web-demo/Cargo.toml` 后访问 `http://localhost:9090/users/1`
+- `examples/web-demo`：Web MVC 示例——`#[controller]` + 路由注解 + `spring-web-axum` starter，`cargo spring dev --manifest-path examples/web-demo/Cargo.toml` 后访问 `http://localhost:9090/users/1`；另含 `/ws/chat` 广播聊天室（WebSocket）
+- `examples/grpc-demo`：gRPC 示例——proto-first（应用自带 `proto/` + `build.rs`）+ `#[bean(server)]` 装配 `spring-grpc`，演示 unary 与 server-streaming RPC
 
 库侧：
 
@@ -634,6 +635,74 @@ async fn main() -> SpringResult<()> {
 - 错误映射：实现 `spring_web::ErrorEncoder` 并以 `Option<Arc<dyn ErrorEncoder>>` 注入 server starter，`encode(&SpringError) -> Response` 决定 handler 失败的状态码与载荷；缺省仍为 500 JSON。
 - 请求上下文：中间件用 `request.set_extension(T)` 安装请求级数据，handler 用 `request.extension::<T>()` 读取，路由签名不变。
 
+### WebSocket（`#[ws]` + `spring-web-axum` 的 `ws` feature）
+
+WebSocket 与 HTTP **同端口共存**：握手就是 HTTP，复用既有 `webRoutes` Bean 与 axum starter。抽象层（`spring-web`）是传输无关的会话协议，零新增依赖：
+
+```rust,ignore
+#[controller]
+pub struct ChatController { /* #[inject] 照常 */ }
+
+impl ChatController {
+    // 只允许 #[controller]、只允许 async fn、
+    // 签名 (&self, Box<dyn WsSession>, Request) -> SpringResult<()>
+    #[ws("/ws/chat", middleware = "chatProtocolMiddleware")]
+    pub async fn chat(&self, mut session: Box<dyn WsSession>, request: Request) -> SpringResult<()> {
+        while let Some(message) = session.recv().await {
+            match message? {
+                WsMessage::Text(text) => { session.send(WsMessage::Text(text)).await?; }
+                WsMessage::Close(_) | _ => break,
+            }
+        }
+        Ok(())
+    }
+}
+```
+
+- 适配器开关：`spring-web-axum = { features = ["ws"] }`（默认关，默认构建零新增依赖）。未启用而路由表含 WS 路由 → 启动期报带 cargo 片段的指引错误，不静默跳过。
+- 语义：handler 返回即会话结束；`session.recv()` 返回 `None` = 对端已关闭。`WsMessage` 为 `Text` / `Binary` / `Ping` / `Pong` / `Close(Option<u16>)`。
+- **中间件只作用于握手**：`Request -> Response` 语义成立（短路即拒绝升级），升级后的逐帧拦截不在此协议内。
+- 子协议：`RouteDef::ws(...).with_subprotocols([...])` 或握手中间件在 `101` 响应上写 `sec-websocket-protocol`；适配器转给 axum 协商（首个匹配胜出）。
+- 关停是两层契约：长连接 handler 自行注入 `Arc<AppContext>` 并 `select!` `ctx.cancelled_async()`；适配器 drain 预算到期强制关连接兜底。`Arc<AppContext>` 可直接 `#[inject]`（内置 `appContext` Bean）。
+- codegen 诊断：非 controller（E0430）、路径非法（E0431）、与 GET/另一 WS 路由同路径（E0432）、非 `async fn` 或签名不符（E0433）。WS handler 走 controller 的有效（代理）类型，**参与 AOP**。
+
+### gRPC（`spring-grpc`）
+
+gRPC 走 tonic，作为**独立 `AsyncServer` Bean** 与 HTTP 服务器并行（不经 `spring-web` 的缓冲 Request 模型）。proto 管线留在应用：自带 `proto/*.proto` + `build.rs`，服务实现是普通 Bean：
+
+```toml
+# 应用 Cargo.toml
+[dependencies]
+spring-grpc = { path = "../../crates/spring-grpc" }
+tonic.workspace = true; prost.workspace = true   # 版本与 tonic 配对
+[build-dependencies]
+tonic-prost-build.workspace = true
+```
+
+```rust,ignore
+#[configuration]
+pub(crate) struct GrpcConfig {
+    #[value("spring.grpc.server.addr", default = ":50051")]
+    pub(crate) addr: String,
+}
+
+impl GrpcConfig {
+    #[bean(server)]
+    pub(crate) fn grpc_server(&self, greeter: Arc<GreeterImpl>) -> SpringResult<Arc<dyn AsyncServer>> {
+        Ok(Arc::new(
+            GrpcServer::builder(&self.addr)?
+                .add_service(pb::greeter_server::GreeterServer::from_arc(greeter))
+                .drain_timeout(Duration::from_millis(500))
+                .build()?,
+        ))
+    }
+}
+```
+
+- 生命周期与 HTTP starter 相同：构造期同步 bind（端口冲突快速失败）→ Ready 屏障后才放流量 → 关停 cancel → drain 预算到期放弃 serve future。
+- 配置键：`spring.grpc.server.{addr, enabled, drain-timeout-ms}`，见 `GrpcServerProperties`；`enabled=false` 用 `#[conditional]` 裁 Bean。
+- 边界：tonic 服务 trait 是生成物（非本地 trait），**不参与 AOP**；流式 RPC 由 tonic 在自身传输内完成，框架只负责启停。依赖隔离：不接入的应用零 tonic 依赖（`cargo tree` 核对）。
+
 ### 用 `#[tokio::test]` 验证异步 Bean
 
 `TestContext::builder()` 支持注册 async runner/server（内部走与启动期相同的适配器），无需手工构造 `BeanDefinition`：
@@ -828,15 +897,17 @@ crates/
   spring-core/     运行时：容器、生命周期（Runner/Server/AppContext）、配置、AOP、事件、Dashboard HTTP 服务
   spring-macros/   仅元数据注解：pass-through 属性宏 + SpringBean derive helper
   spring-codegen/  扫描器、依赖解析、AOP 织入规划、Rust 代码生成
-  spring-web/      与底层无关的 MVC 抽象：Request/Response/Handler/Middleware/RouteTable
-  spring-web-axum/ Axum 适配 starter：把 RouteTable 变成 Server 生命周期内的 HTTP 服务
+  spring-web/      与底层无关的 MVC 抽象：Request/Response/Handler/Middleware/RouteTable，WebSocket 中立会话协议
+  spring-web-axum/ Axum 适配 starter：把 RouteTable 变成 Server 生命周期内的 HTTP 服务（`ws` feature 启用 WebSocket 升级）
+  spring-grpc/     gRPC starter：tonic 服务跑在 Spring Server 生命周期内（`GrpcServer`）
   cargo-spring/    CLI：init / generate / check / dev
   spring/          facade：一个依赖同时获得运行时、注解与 prelude
 examples/
   greeting-lib/    导出 Repository Bean 与 beans.json 元数据的库
   hello-spring/    应用示例（跨 crate 注入 + 构造器注入 + 配置 + AOP + Dashboard）
-  web-demo/        Web MVC 示例（controller 路由注解 + axum starter）
-docs/              Dashboard 截图
+  web-demo/        Web MVC 示例（controller 路由注解 + axum starter + `/ws/chat` WebSocket）
+  grpc-demo/       gRPC 示例（proto-first + `#[bean(server)]` + `#[tokio::main]` 统一 runtime）
+docs/              Dashboard 截图与改进计划
 ```
 
 运行时核心：

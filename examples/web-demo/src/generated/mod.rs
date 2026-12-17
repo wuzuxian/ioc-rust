@@ -238,6 +238,38 @@ fn __spring_factory_6(
 fn __spring_factory_7(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::ChatConfig;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_8(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::ChatProtocolMiddleware;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_9(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::ChatController {
+        hub: {
+            let __spring_dependency: std::sync::Arc<crate::beans::ChatHub> =
+                ctx.require("chatHub")?;
+            let __spring_dependency: std::sync::Arc<crate::beans::ChatHub> = __spring_dependency;
+            __spring_dependency
+        },
+        ctx: ctx.require::<::spring::AppContext>("appContext")?,
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_10(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::WebConfig {
         addr: ctx
             .config()
@@ -250,7 +282,7 @@ fn __spring_factory_7(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_8(
+fn __spring_factory_11(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::AsyncConfig;
@@ -258,7 +290,7 @@ fn __spring_factory_8(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_9(
+fn __spring_factory_12(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::WarmupTasks;
@@ -266,7 +298,15 @@ fn __spring_factory_9(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_10(
+fn __spring_factory_13(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let __spring_parent: std::sync::Arc<crate::beans::ChatConfig> = ctx.require("chatConfig")?;
+    let __spring_bean = __spring_parent.chat_hub();
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> = __spring_bean;
+    Ok(__spring_instance)
+}
+fn __spring_factory_14(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let __spring_parent: std::sync::Arc<crate::beans::WebConfig> = ctx.require("webConfig")?;
@@ -296,7 +336,7 @@ fn __spring_factory_10(
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> = __spring_bean;
     Ok(__spring_instance)
 }
-fn __spring_factory_11(
+fn __spring_factory_15(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let __spring_parent: std::sync::Arc<crate::beans::AsyncConfig> = ctx.require("asyncConfig")?;
@@ -313,7 +353,7 @@ fn __spring_factory_11(
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> = __spring_bean;
     Ok(__spring_instance)
 }
-fn __spring_factory_12(
+fn __spring_factory_16(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = {
@@ -322,6 +362,8 @@ fn __spring_factory_12(
             ctx.require::<crate::beans::AsyncTimingMiddleware>("asyncTimingMiddleware")?;
         let __spring_mw_auth_middleware: std::sync::Arc<dyn ::spring_web::Middleware> =
             ctx.require::<crate::beans::AuthMiddleware>("authMiddleware")?;
+        let __spring_mw_chat_protocol_middleware: std::sync::Arc<dyn ::spring_web::Middleware> =
+            ctx.require::<crate::beans::ChatProtocolMiddleware>("chatProtocolMiddleware")?;
         {
             let __spring_controller: std::sync::Arc<crate::beans::UserController> =
                 ctx.require::<crate::beans::UserController>("userController")?;
@@ -375,13 +417,34 @@ fn __spring_factory_12(
                 }),
             ));
         }
+        {
+            let __spring_controller: std::sync::Arc<crate::beans::ChatController> =
+                ctx.require::<crate::beans::ChatController>("chatController")?;
+            __spring_routes = __spring_routes.route(
+                ::spring_web::RouteDef::ws(
+                    "/ws/chat",
+                    ::spring_web::ws_handler_fn({
+                        let __spring_controller = std::sync::Arc::clone(&__spring_controller);
+                        move |__spring_session, __spring_request| {
+                            let __spring_controller = std::sync::Arc::clone(&__spring_controller);
+                            async move {
+                                __spring_controller
+                                    .chat(__spring_session, __spring_request)
+                                    .await
+                            }
+                        }
+                    }),
+                )
+                .with_middleware(std::sync::Arc::clone(&__spring_mw_chat_protocol_middleware)),
+            );
+        }
         __spring_routes.build()
     };
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_runner_9(
+fn __spring_runner_12(
     instance: &::spring::BeanInstance,
 ) -> Option<std::sync::Arc<dyn ::spring::Runner>> {
     instance
@@ -393,7 +456,7 @@ fn __spring_runner_9(
                 as std::sync::Arc<dyn ::spring::Runner>
         })
 }
-fn __spring_server_10(
+fn __spring_server_14(
     instance: &::spring::BeanInstance,
 ) -> Option<std::sync::Arc<dyn ::spring::Server>> {
     instance
@@ -531,6 +594,64 @@ pub fn __spring_definition_6() -> ::spring::BeanDefinition {
     builder.factory(__spring_factory_6).build()
 }
 pub fn __spring_definition_7() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("chatConfig")
+        .type_name("ChatConfig")
+        .effective_type_name("ChatConfig")
+        .role(::spring::BeanRole::Configuration)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(7i32)
+        .type_id(std::any::TypeId::of::<crate::beans::ChatConfig>())
+        .source("src/beans.rs", 328u32);
+    builder.factory(__spring_factory_7).build()
+}
+pub fn __spring_definition_8() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("chatProtocolMiddleware")
+        .type_name("ChatProtocolMiddleware")
+        .effective_type_name("ChatProtocolMiddleware")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(8i32)
+        .type_id(std::any::TypeId::of::<crate::beans::ChatProtocolMiddleware>())
+        .source("src/beans.rs", 344u32);
+    builder.factory(__spring_factory_8).build()
+}
+pub fn __spring_definition_9() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("chatController")
+        .type_name("ChatController")
+        .effective_type_name("ChatController")
+        .role(::spring::BeanRole::Controller)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(9i32)
+        .type_id(std::any::TypeId::of::<crate::beans::ChatController>())
+        .source("src/beans.rs", 363u32);
+    let builder = builder.dependencies(["chatHub", "appContext"]);
+    let builder = builder.wiring(vec![
+        ::spring::WiringInfo {
+            owner: "chatController".to_string(),
+            site: "field `hub`".to_string(),
+            requested: "type `ChatHub`".to_string(),
+            candidates: vec!["chatHub".to_string()],
+            selected: vec!["chatHub".to_string()],
+            reason: "only candidate".to_string(),
+        },
+        ::spring::WiringInfo {
+            owner: "chatController".to_string(),
+            site: "field `ctx`".to_string(),
+            requested: "type `AppContext` (builtin)".to_string(),
+            candidates: vec!["appContext".to_string()],
+            selected: vec!["appContext".to_string()],
+            reason: "builtin context bean".to_string(),
+        },
+    ]);
+    builder.factory(__spring_factory_9).build()
+}
+pub fn __spring_definition_10() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("webConfig")
         .type_name("WebConfig")
         .effective_type_name("WebConfig")
@@ -538,16 +659,16 @@ pub fn __spring_definition_7() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(7i32)
+        .order(10i32)
         .type_id(std::any::TypeId::of::<crate::beans::WebConfig>())
-        .source("src/beans.rs", 310u32);
+        .source("src/beans.rs", 416u32);
     let builder = builder.config_keys([
         "spring.http.server.addr",
         "spring.http.server.drain-timeout-ms",
     ]);
-    builder.factory(__spring_factory_7).build()
+    builder.factory(__spring_factory_10).build()
 }
-pub fn __spring_definition_8() -> ::spring::BeanDefinition {
+pub fn __spring_definition_11() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("asyncConfig")
         .type_name("AsyncConfig")
         .effective_type_name("AsyncConfig")
@@ -555,12 +676,12 @@ pub fn __spring_definition_8() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(8i32)
+        .order(11i32)
         .type_id(std::any::TypeId::of::<crate::beans::AsyncConfig>())
-        .source("src/beans.rs", 341u32);
-    builder.factory(__spring_factory_8).build()
+        .source("src/beans.rs", 447u32);
+    builder.factory(__spring_factory_11).build()
 }
-pub fn __spring_definition_9() -> ::spring::BeanDefinition {
+pub fn __spring_definition_12() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("warmupTasks")
         .type_name("WarmupTasks")
         .effective_type_name("WarmupTasks")
@@ -568,13 +689,27 @@ pub fn __spring_definition_9() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(9i32)
+        .order(12i32)
         .type_id(std::any::TypeId::of::<crate::beans::WarmupTasks>())
-        .source("src/beans.rs", 358u32);
-    let builder = builder.runner(__spring_runner_9);
-    builder.factory(__spring_factory_9).build()
+        .source("src/beans.rs", 464u32);
+    let builder = builder.runner(__spring_runner_12);
+    builder.factory(__spring_factory_12).build()
 }
-pub fn __spring_definition_10() -> ::spring::BeanDefinition {
+pub fn __spring_definition_13() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("chatHub")
+        .type_name("ChatHub")
+        .effective_type_name("ChatHub")
+        .role(::spring::BeanRole::Component)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(13i32)
+        .type_id(std::any::TypeId::of::<crate::beans::ChatHub>())
+        .source("src/beans.rs", 332u32);
+    let builder = builder.dependencies(["chatConfig"]);
+    builder.factory(__spring_factory_13).build()
+}
+pub fn __spring_definition_14() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("httpServer")
         .type_name("AxumWebServer")
         .effective_type_name("AxumWebServer")
@@ -582,9 +717,9 @@ pub fn __spring_definition_10() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(10i32)
+        .order(14i32)
         .type_id(std::any::TypeId::of::<spring_web_axum::AxumWebServer>())
-        .source("src/beans.rs", 326u32);
+        .source("src/beans.rs", 432u32);
     let builder = builder.dependencies(["webRoutes", "demoErrorEncoder", "webConfig"]);
     let builder = builder.wiring(vec![
         ::spring::WiringInfo {
@@ -604,16 +739,16 @@ pub fn __spring_definition_10() -> ::spring::BeanDefinition {
             reason: "only candidate".to_string(),
         },
     ]);
-    let builder = builder.server(__spring_server_10);
+    let builder = builder.server(__spring_server_14);
     let builder = builder.when_shared(::spring::any(vec![
         ::spring::not(::spring::when(::spring::on_property(
             "spring.http.server.enabled",
         ))),
         ::spring::when(::spring::on_property("spring.http.server.enabled").having_value("true")),
     ]));
-    builder.factory(__spring_factory_10).build()
+    builder.factory(__spring_factory_14).build()
 }
-pub fn __spring_definition_11() -> ::spring::BeanDefinition {
+pub fn __spring_definition_15() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("remoteClient")
         .type_name("RemoteClient")
         .effective_type_name("RemoteClient")
@@ -621,13 +756,13 @@ pub fn __spring_definition_11() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(11i32)
+        .order(15i32)
         .type_id(std::any::TypeId::of::<crate::beans::RemoteClient>())
-        .source("src/beans.rs", 347u32);
+        .source("src/beans.rs", 453u32);
     let builder = builder.dependencies(["asyncConfig"]);
-    builder.factory(__spring_factory_11).build()
+    builder.factory(__spring_factory_15).build()
 }
-pub fn __spring_definition_12() -> ::spring::BeanDefinition {
+pub fn __spring_definition_16() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("webRoutes")
         .type_name("RouteTable")
         .effective_type_name("RouteTable")
@@ -635,16 +770,21 @@ pub fn __spring_definition_12() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(12i32)
+        .order(16i32)
         .type_id(std::any::TypeId::of::<::spring_web::RouteTable>())
         .source("src/beans.rs", 131u32);
-    let builder =
-        builder.dependencies(["userController", "asyncTimingMiddleware", "authMiddleware"]);
-    builder.factory(__spring_factory_12).build()
+    let builder = builder.dependencies([
+        "userController",
+        "chatController",
+        "asyncTimingMiddleware",
+        "authMiddleware",
+        "chatProtocolMiddleware",
+    ]);
+    builder.factory(__spring_factory_16).build()
 }
 #[doc = r" Generated bean definitions. Register with `SpringApplication`."]
 pub fn definitions() -> Vec<::spring::BeanDefinition> {
-    let mut definitions = Vec::with_capacity(13usize);
+    let mut definitions = Vec::with_capacity(17usize);
     definitions.push(__spring_definition_0());
     definitions.push(__spring_definition_1());
     definitions.push(__spring_definition_2());
@@ -658,6 +798,10 @@ pub fn definitions() -> Vec<::spring::BeanDefinition> {
     definitions.push(__spring_definition_10());
     definitions.push(__spring_definition_11());
     definitions.push(__spring_definition_12());
+    definitions.push(__spring_definition_13());
+    definitions.push(__spring_definition_14());
+    definitions.push(__spring_definition_15());
+    definitions.push(__spring_definition_16());
     definitions
 }
 pub fn get_in_memory_user_repo(
@@ -695,6 +839,21 @@ pub fn get_async_timing_middleware(
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::AsyncTimingMiddleware>> {
     ctx.require::<crate::beans::AsyncTimingMiddleware>("asyncTimingMiddleware")
 }
+pub fn get_chat_config(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::ChatConfig>> {
+    ctx.require::<crate::beans::ChatConfig>("chatConfig")
+}
+pub fn get_chat_protocol_middleware(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::ChatProtocolMiddleware>> {
+    ctx.require::<crate::beans::ChatProtocolMiddleware>("chatProtocolMiddleware")
+}
+pub fn get_chat_controller(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::ChatController>> {
+    ctx.require::<crate::beans::ChatController>("chatController")
+}
 pub fn get_web_config(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::WebConfig>> {
@@ -709,6 +868,11 @@ pub fn get_warmup_tasks(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::WarmupTasks>> {
     ctx.require::<crate::beans::WarmupTasks>("warmupTasks")
+}
+pub fn get_chat_hub(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::ChatHub>> {
+    ctx.require::<crate::beans::ChatHub>("chatHub")
 }
 pub fn get_http_server(
     ctx: &::spring::Container,

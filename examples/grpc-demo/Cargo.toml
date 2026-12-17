@@ -1,0 +1,19 @@
+[package]
+name = "grpc-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+spring = { path = "../../crates/spring" }
+spring-grpc = { path = "../../crates/spring-grpc" }
+tonic.workspace = true
+tonic-prost.workspace = true
+prost.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["macros"] }
+tokio-stream.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true

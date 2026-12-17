@@ -1,0 +1,29 @@
+[package]
+name = "spring-grpc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "gRPC starter for the Rust Spring framework: runs tonic services inside the Spring server lifecycle"
+
+[dependencies]
+spring = { path = "../spring" }
+# `tonic` re-exports the prost codec surface generated code needs; the
+# dedicated `tonic-prost` crate is only linked through the generated test
+# proto, so it stays a dev-dependency.
+tonic.workspace = true
+prost.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+# Only used to mirror tonic's own `IntoResponse` service bound on
+# `GrpcServerBuilder::add_service`; tonic's `router` feature already brings
+# axum (same major version) into the tree, so this adds no new crates.
+axum = { workspace = true, default-features = false }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros"] }
+tonic-prost.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true
