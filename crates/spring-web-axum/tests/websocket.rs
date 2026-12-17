@@ -314,6 +314,31 @@ async fn route_subprotocols_negotiate() {
 }
 
 #[tokio::test]
+async fn too_small_write_buffer_bound_is_rejected_at_startup() {
+    let handler = ws_handler_fn(
+        |_session: Box<dyn spring_web::WsSession>, _request: spring_web::Request| async move { Ok(()) },
+    );
+    // 64 KiB sits below axum's internal 128 KiB write buffer, where axum
+    // would panic at upgrade time; the adapter refuses it at startup.
+    let route = RouteDef::ws("/ws/tiny", handler).with_max_write_buffer_size(64 * 1024);
+    let server =
+        spring_web_axum::AxumWebServer::new(Arc::new(RouteTable::new(vec![route])), "127.0.0.1:0")
+            .unwrap();
+    // `run` bridges through the framework runtime, so call it from a plain
+    // thread like the generated wiring does.
+    let error = tokio::task::spawn_blocking(move || {
+        server.run(AppContext::new(), ReadySignal::new(1)).err()
+    })
+    .await
+    .expect("blocking task finishes")
+    .expect("an undersized write buffer bound is rejected");
+    assert!(
+        error.to_string().contains("max_write_buffer_size"),
+        "the error names the offending setting: {error}"
+    );
+}
+
+#[tokio::test]
 async fn open_session_shuts_down_within_the_drain_budget() {
     // The handler greets once and then waits on recv forever; only the
     // server's drain budget may tear the session down.

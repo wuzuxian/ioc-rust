@@ -2036,6 +2036,83 @@ pub struct SessionWatcher {
 }
 
 #[test]
+fn ws_route_knobs_render_subprotocols_and_buffer_bound() {
+    let source = r#"
+use spring::prelude::*;
+use spring_web::{WsMessage, WsSession};
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[ws("/room", subprotocols = "chat.v1, chat.v2", max_write_buffer_size = 65536)]
+    pub async fn room(
+        &self,
+        mut session: Box<dyn WsSession>,
+        request: Request,
+    ) -> SpringResult<()> {
+        let _ = session;
+        let _ = request;
+        Ok(())
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("generated code"));
+    assert!(
+        code.contains(".with_subprotocols([\"chat.v1\".to_string(),\"chat.v2\".to_string()])"),
+        "{code}"
+    );
+    assert!(code.contains(".with_max_write_buffer_size(65536"), "{code}");
+}
+
+#[test]
+fn ws_only_arguments_on_an_http_route_are_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[get("/things", subprotocols = "chat.v1")]
+    pub fn list(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0431");
+}
+
+#[test]
+fn unknown_route_argument_is_rejected() {
+    let source = r#"
+use spring::prelude::*;
+
+#[controller]
+pub struct Thing;
+
+impl Thing {
+    #[get("/things", nonsense = "x")]
+    pub fn list(&self, request: Request) -> SpringResult<Response> {
+        let _ = request;
+        Ok(Response::text(200, "ok"))
+    }
+}
+"#;
+    let directory = project(source);
+    assert_error(&outcome(&directory), "E0431");
+}
+
+#[test]
 fn ws_route_on_non_controller_is_rejected() {
     let source = r#"
 use spring::prelude::*;

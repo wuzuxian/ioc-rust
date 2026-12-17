@@ -250,6 +250,10 @@ pub struct RouteSpec {
     pub path: String,
     /// Middleware bean names in declaration order (outermost first).
     pub middleware: Vec<String>,
+    /// `#[ws]` only: accepted subprotocols, first match wins.
+    pub subprotocols: Vec<String>,
+    /// `#[ws]` only: adapter send-buffer bound.
+    pub max_write_buffer_size: Option<usize>,
     /// The controller method invoked for this route.
     pub handler: Ident,
     /// Async handlers are registered through `RouteDef::*_async` and awaited
@@ -1746,14 +1750,31 @@ impl Scanner {
         }
 
         let spec = match parse_route_attr(attr) {
-            Ok((path, middleware)) => (path, middleware),
+            Ok(parsed) => parsed,
             Err(error) => {
                 self.push_syn_error("E0431", error);
                 return;
             }
         };
-        let (path, middleware) = spec;
+        let (path, args) = spec;
         let is_ws = verb == "WS";
+        let middleware = args.middleware;
+        if !is_ws && (!args.subprotocols.is_empty() || args.max_write_buffer_size.is_some()) {
+            // The WS knobs mean nothing to an HTTP route; failing loudly
+            // beats silently ignoring them.
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0431",
+                    format!(
+                        "route annotation `#{attr_name}` on `{}` takes WS-only arguments \
+                         (`subprotocols`, `max_write_buffer_size`) that only `#[ws]` understands",
+                        raw.sig.ident
+                    ),
+                )
+                .at(&raw.source),
+            );
+            return;
+        }
         if let Err(message) = validate_route_path(&path) {
             self.diagnostics
                 .push(Diagnostic::error("E0431", message).at(&raw.source));
@@ -1820,6 +1841,8 @@ impl Scanner {
             method: verb.to_string(),
             path,
             middleware,
+            subprotocols: args.subprotocols,
+            max_write_buffer_size: args.max_write_buffer_size,
             handler: raw.sig.ident.clone(),
             is_async: raw.sig.asyncness.is_some(),
             source: raw.source.clone(),
@@ -2440,9 +2463,22 @@ const ROUTE_ATTRS: &[(&str, &str)] = &[
     ("ws", "WS"),
 ];
 
-/// Parses `#[get("/users/{id}", middleware = "auth,logging")]` into the path
-/// template and the ordered middleware bean names.
-fn parse_route_attr(attr: &Attribute) -> syn::Result<(String, Vec<String>)> {
+/// Route annotation arguments beyond the path: the middleware chain and the
+/// WS-only knobs (subprotocols, send-buffer bound).
+#[derive(Clone, Debug, Default)]
+struct RouteAttrArgs {
+    middleware: Vec<String>,
+    /// `#[ws]` only: accepted subprotocols, first match wins.
+    subprotocols: Vec<String>,
+    /// `#[ws]` only: adapter send-buffer bound.
+    max_write_buffer_size: Option<usize>,
+}
+
+/// Parses `#[get("/users/{id}", middleware = "auth,logging")]` and the `#[ws]`
+/// extensions `subprotocols = "chat.v1,chat.v2"` /
+/// `max_write_buffer_size = 65536` into the path template plus those
+/// arguments.
+fn parse_route_attr(attr: &Attribute) -> syn::Result<(String, RouteAttrArgs)> {
     attr.parse_args_with(|input: ParseStream| {
         let path: LitStr = input.parse().map_err(|_| {
             syn::Error::new(
@@ -2450,31 +2486,44 @@ fn parse_route_attr(attr: &Attribute) -> syn::Result<(String, Vec<String>)> {
                 "expected a path template string, e.g. #[get(\"/users/{id}\")]",
             )
         })?;
-        let mut middleware = Vec::new();
+        let mut args = RouteAttrArgs::default();
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
                 break;
             }
             let ident: Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
             if ident == "middleware" {
-                input.parse::<Token![=]>()?;
                 let value: LitStr = input.parse()?;
-                middleware.extend(
+                args.middleware.extend(
                     value
                         .value()
                         .split(',')
                         .map(|name| name.trim().to_string())
                         .filter(|name| !name.is_empty()),
                 );
+            } else if ident == "subprotocols" {
+                let value: LitStr = input.parse()?;
+                args.subprotocols.extend(
+                    value
+                        .value()
+                        .split(',')
+                        .map(|protocol| protocol.trim().to_string())
+                        .filter(|protocol| !protocol.is_empty()),
+                );
+            } else if ident == "max_write_buffer_size" {
+                let value: LitInt = input.parse()?;
+                args.max_write_buffer_size = Some(value.base10_parse()?);
             } else {
                 return Err(syn::Error::new(
                     ident.span(),
-                    "unsupported route argument; expected `middleware = \"bean,bean\"`",
+                    "unsupported route argument; expected `middleware = \"bean,bean\"`, \
+                     `subprotocols = \"p1,p2\"` or `max_write_buffer_size = <bytes>`",
                 ));
             }
         }
-        Ok((path.value(), middleware))
+        Ok((path.value(), args))
     })
 }
 

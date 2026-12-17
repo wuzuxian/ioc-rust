@@ -116,7 +116,7 @@ impl ChatController {
 ```
 
 - 需要 `spring-web-axum = { features = ["ws"] }`；默认构建零新增依赖，未开却含 WS 路由会启动期报指引错误。
-- 中间件只包握手（短路即拒绝升级）；子协议用 `RouteDef::ws(..).with_subprotocols(..)` 或握手中间件在 101 上写 `sec-websocket-protocol`。
+- 中间件只包握手（短路即拒绝升级）；子协议用注解 `subprotocols = "p1,p2"`（或 `RouteDef::ws(..).with_subprotocols(..)`），亦可在握手中间件的 101 响应上写 `sec-websocket-protocol`；`max_write_buffer_size` 必须 > 128 KiB（axum 内部缓冲），否则启动期报错。
 - 长连接关停：handler 注入 `Arc<AppContext>`（内置 `appContext`），`select!` `ctx.cancelled_async()`；适配器 drain 预算兜底。
 - gRPC：`GrpcServer::builder(addr)?.add_service(Svc::from_arc(bean)).options(GrpcOptions{..}).drain_timeout(d).build()?`，在 `#[configuration]` 的 `#[bean(server)]` 里返回 `Arc<dyn AsyncServer>`；proto 由应用 `build.rs`（tonic-prost-build）编译；配置键 `spring.grpc.server.{addr,enabled,drain-timeout-ms,timeout-ms,keepalive-interval-ms,keepalive-timeout-ms,max-concurrent-streams,health,reflection}`。`health`/`reflection` 需 crate feature（默认关），未开却请求 → `build()` 报指引错误；reflection 描述应用自身 proto 需在 `build.rs` 加 `.file_descriptor_set_path(...)` 并传 `GrpcOptions::reflection_descriptors`。tonic 服务 trait 不参与 AOP。
 

@@ -435,6 +435,8 @@ fn __spring_factory_16(
                         }
                     }),
                 )
+                .with_subprotocols(["chat.v1".to_string()])
+                .with_max_write_buffer_size(262144usize)
                 .with_middleware(std::sync::Arc::clone(&__spring_mw_chat_protocol_middleware)),
             );
         }
@@ -629,7 +631,7 @@ pub fn __spring_definition_9() -> ::spring::BeanDefinition {
         .primary(false)
         .order(9i32)
         .type_id(std::any::TypeId::of::<crate::beans::ChatController>())
-        .source("src/beans.rs", 382u32);
+        .source("src/beans.rs", 381u32);
     let builder = builder.dependencies(["chatHub", "appContext"]);
     let builder = builder.wiring(vec![
         ::spring::WiringInfo {
@@ -661,7 +663,7 @@ pub fn __spring_definition_10() -> ::spring::BeanDefinition {
         .primary(false)
         .order(10i32)
         .type_id(std::any::TypeId::of::<crate::beans::WebConfig>())
-        .source("src/beans.rs", 441u32);
+        .source("src/beans.rs", 447u32);
     let builder = builder.config_keys([
         "spring.http.server.addr",
         "spring.http.server.drain-timeout-ms",
@@ -678,7 +680,7 @@ pub fn __spring_definition_11() -> ::spring::BeanDefinition {
         .primary(false)
         .order(11i32)
         .type_id(std::any::TypeId::of::<crate::beans::AsyncConfig>())
-        .source("src/beans.rs", 472u32);
+        .source("src/beans.rs", 478u32);
     builder.factory(__spring_factory_11).build()
 }
 pub fn __spring_definition_12() -> ::spring::BeanDefinition {
@@ -691,7 +693,7 @@ pub fn __spring_definition_12() -> ::spring::BeanDefinition {
         .primary(false)
         .order(12i32)
         .type_id(std::any::TypeId::of::<crate::beans::WarmupTasks>())
-        .source("src/beans.rs", 489u32);
+        .source("src/beans.rs", 495u32);
     let builder = builder.runner(__spring_runner_12);
     builder.factory(__spring_factory_12).build()
 }
@@ -719,7 +721,7 @@ pub fn __spring_definition_14() -> ::spring::BeanDefinition {
         .primary(false)
         .order(14i32)
         .type_id(std::any::TypeId::of::<spring_web_axum::AxumWebServer>())
-        .source("src/beans.rs", 457u32);
+        .source("src/beans.rs", 463u32);
     let builder = builder.dependencies(["webRoutes", "demoErrorEncoder", "webConfig"]);
     let builder = builder.wiring(vec![
         ::spring::WiringInfo {
@@ -758,7 +760,7 @@ pub fn __spring_definition_15() -> ::spring::BeanDefinition {
         .primary(false)
         .order(15i32)
         .type_id(std::any::TypeId::of::<crate::beans::RemoteClient>())
-        .source("src/beans.rs", 478u32);
+        .source("src/beans.rs", 484u32);
     let builder = builder.dependencies(["asyncConfig"]);
     builder.factory(__spring_factory_15).build()
 }

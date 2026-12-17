@@ -25,6 +25,10 @@ const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// future; context cancellation is awaited event-driven.
 const STOP_POLL: Duration = Duration::from_millis(200);
 
+/// axum's default internal WebSocket write buffer; `max_write_buffer_size`
+/// must exceed it or axum panics when the upgrade is configured.
+const AXUM_MIN_WS_WRITE_BUFFER: usize = 128 * 1024;
+
 /// Serves a [`RouteTable`] with axum. The listener is bound at construction
 /// time so port conflicts fail fast during container refresh; readiness is
 /// reported through the [`Server`] ready barrier before traffic is served.
@@ -266,6 +270,21 @@ fn build_router(
                              the upgrade rides on GET, so the two cannot coexist"
                         ),
                     });
+                }
+                // axum panics inside its WebSocket config when the bound is
+                // not above its own write buffer; catch it at startup with a
+                // usable message instead of on the first connection.
+                if let Some(size) = ws_defs[0].ws_options.max_write_buffer_size {
+                    if size <= AXUM_MIN_WS_WRITE_BUFFER {
+                        return Err(SpringError::Server {
+                            name: "web".to_string(),
+                            message: format!(
+                                "WebSocket route `{path}` sets max_write_buffer_size = {size}, \
+                                 which axum rejects: it must be greater than the engine's write \
+                                 buffer ({AXUM_MIN_WS_WRITE_BUFFER} bytes)"
+                            ),
+                        });
+                    }
                 }
             }
         }

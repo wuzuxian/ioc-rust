@@ -391,7 +391,14 @@ impl ChatController {
     /// handler observes container cancellation itself and closes with `1001`
     /// (going away), while the adapter's drain budget remains the backstop
     /// for sessions that ignore it.
-    #[ws("/ws/chat", middleware = "chatProtocolMiddleware")]
+    #[ws(
+        "/ws/chat",
+        middleware = "chatProtocolMiddleware",
+        subprotocols = "chat.v1",
+        // Must exceed the engine's internal write buffer (axum defaults to
+        // 128 KiB); 256 KiB gives the chat room headroom under load.
+        max_write_buffer_size = 262144
+    )]
     pub async fn chat(
         &self,
         mut session: Box<dyn WsSession>,

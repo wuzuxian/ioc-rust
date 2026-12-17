@@ -292,6 +292,23 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
             // injected through its effective (proxied) type, so WS handlers
             // participate in AOP exactly like route handlers.
             let registration = if route.method == "WS" {
+                // Route-level WS knobs ride the registration: subprotocol
+                // offers and the adapter's send-buffer bound.
+                let mut ws_builder = Vec::new();
+                if !route.subprotocols.is_empty() {
+                    let protocols = route
+                        .subprotocols
+                        .iter()
+                        .map(|protocol| LitStr::new(protocol, Span::call_site()));
+                    ws_builder.push(quote! {
+                        .with_subprotocols([#(#protocols.to_string()),*])
+                    });
+                }
+                if let Some(size) = route.max_write_buffer_size {
+                    ws_builder.push(quote! {
+                        .with_max_write_buffer_size(#size)
+                    });
+                }
                 quote! {
                     ::spring_web::RouteDef::ws(
                         #path_literal,
@@ -308,6 +325,7 @@ fn synthesize_route_table(model: &mut Model, imports: &ImportedPackages) {
                             }
                         }),
                     )
+                    #(#ws_builder)*
                 }
             } else {
                 let verb = match route.method.as_str() {
