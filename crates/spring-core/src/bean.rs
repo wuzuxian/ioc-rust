@@ -57,6 +57,10 @@ pub struct AdviceInfo {
     pub method: String,
     pub pointcut: String,
     pub order: i32,
+    /// Async advices run on the async advice chain (`AsyncAdviceChain`);
+    /// sync advices run on the sync chain. Since M9 the two chains are not
+    /// bridged, so consumers need this to tell them apart.
+    pub is_async: bool,
 }
 
 /// Dashboard-facing record of one resolved injection point: same shape as the

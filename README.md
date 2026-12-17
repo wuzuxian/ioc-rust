@@ -526,7 +526,7 @@ name = "Rustacean"
 spring = { features = ["yaml", "tracing"] }
 ```
 
-未启用时遇到 YAML 文件会报带指引的错误（提示开启 `yaml` feature），而不是静默跳过；默认构建不引入任何 YAML 依赖。
+未启用时遇到 YAML 文件会报带指引的错误（提示开启 `yaml` feature），而不是静默跳过；默认构建不引入任何 YAML 依赖。启用时使用的解析器是 [`serde_yaml_ng`](https://crates.io/crates/serde_yaml_ng)（上游 `serde_yaml 0.9` 已归档，本项目迁移到其 API 兼容的维护分叉，触点只有 `yaml_to_json` 一处）。
 
 `spring.app.config.dir` 可以改写配置目录；它本身需要由环境变量、命令行或 `config_dir()` 提供：
 
@@ -777,6 +777,7 @@ Rust 与 JVM 的运行时模型不同，以下限制是刻意保留的编译期�
    - 条件只提供存在性/等值/组合判断，没有 Go-Spring 的 `expr:` 表达式引擎与 `OnOnce` 缓存。
    - `#[bean]` 产出的 Bean 只按具体类型或 Bean 名注入，不参与 AOP 代理，也不能声明为 trait 对象。
    - 配置类自身不能被 AOP 代理（生成期 `E0414`）；`#[bean]` 返回的第三方类型建议写全路径，否则生成期给 `W0201` 提示。
+   - 代理方法签名中的类型名由导入表限定（framework > 本地类型 > `use` 导入，首个导入生效）；同一名字从两条不同路径导入时生成期报 `W0202`，显式写全路径可覆盖。
    - `Runner` / `Server` Bean 必须是单例且不能被 AOP 代理（生成期分别报 `E0402` / `E0403`）。
    - 路由注解只能出现在 `#[controller]` 的固有 impl 方法上（生成期 `E0430`）；路由只在本 crate 扫描，库 crate 导出的 controller 路由暂不合并。
    - 应用同时定义自己的 `RouteTable` Bean 且存在路由注解时，两个 `RouteTable` 候选会按 `E0228` 处理。

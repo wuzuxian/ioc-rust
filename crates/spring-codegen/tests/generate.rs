@@ -114,6 +114,8 @@ fn generates_ioc_aop_and_configuration_wiring() {
     );
     assert_eq!(outcome.aspects.len(), 1);
     assert_eq!(outcome.aspects[0].pointcut, "Greeting.greet");
+    // Sync advice metadata marks the advice as running on the sync chain.
+    assert!(code.replace(' ', "").contains("is_async:false"), "{code}");
 }
 
 #[test]
@@ -2348,4 +2350,212 @@ impl TimingAspect {
     assert_eq!(outcome.aspects.len(), 1);
     let metadata = outcome.metadata.expect("metadata should be generated");
     assert!(metadata.contains("TimingAspect"), "{metadata}");
+    // Async advice metadata carries the async marker for the dashboard.
+    assert!(
+        code.contains("is_async:true"),
+        "advice metadata should record is_async: true; {code}"
+    );
+}
+
+const CONFLICT_REPO_SOURCE: &str = r#"
+use spring::prelude::*;
+
+pub trait Waiter: Send + Sync {
+    fn wait(&self, delay: Duration) -> SpringResult<()>;
+}
+
+#[service]
+pub struct FastWaiter;
+
+impl Waiter for FastWaiter {
+    fn wait(&self, _delay: Duration) -> SpringResult<()> {
+        Ok(())
+    }
+}
+
+#[aspect(order = 1)]
+pub struct WaitAspect;
+
+impl WaitAspect {
+    #[around("Waiter.wait")]
+    pub(crate) fn around(
+        &self,
+        pjp: &ProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        pjp.proceed()
+    }
+}
+"#;
+
+/// A fixture where main.rs and beans.rs import the same name from different
+/// paths — the ambiguity must surface as W0202 instead of silently picking
+/// the first import.
+#[test]
+fn conflicting_use_imports_emit_w0202() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir_all(directory.path().join("src")).unwrap();
+    fs::write(
+        directory.path().join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("src/main.rs"),
+        "mod beans;\n\nuse std::time::Duration;\n\nfn main() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("src/beans.rs"),
+        format!("use other_crate::Duration;\n{CONFLICT_REPO_SOURCE}"),
+    )
+    .unwrap();
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let warning = outcome
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.severity == Severity::Warning && diagnostic.code == "W0202");
+    let warning = warning.expect("W0202 should be reported for conflicting imports");
+    assert!(
+        warning.message.contains("`Duration`")
+            && warning.message.contains("std::time::Duration")
+            && warning.message.contains("other_crate::Duration"),
+        "{:#?}",
+        outcome.diagnostics
+    );
+    // The generated signature still resolves: the first scanned import wins,
+    // so the proxy uses one of the two conflicting paths, never the bare name.
+    let code = compact(&outcome.code.expect("code should be generated"));
+    assert!(
+        code.contains("std::time::Duration") || code.contains("other_crate::Duration"),
+        "{code}"
+    );
+}
+
+/// Identical paths in two files are not a conflict.
+#[test]
+fn identical_use_imports_do_not_warn() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir_all(directory.path().join("src")).unwrap();
+    fs::write(
+        directory.path().join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("src/main.rs"),
+        "mod beans;\n\nuse std::time::Duration;\n\nfn main() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("src/beans.rs"),
+        format!("use std::time::Duration;\n{CONFLICT_REPO_SOURCE}"),
+    )
+    .unwrap();
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    assert!(
+        outcome
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != "W0202"),
+        "{:#?}",
+        outcome.diagnostics
+    );
+}
+
+/// Writing the type as an explicit full path bypasses the import table
+/// entirely and must keep working (and stay conflict-free).
+#[test]
+fn explicit_qualified_paths_ignore_use_imports() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir_all(directory.path().join("src")).unwrap();
+    fs::write(
+        directory.path().join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("src/main.rs"),
+        "mod beans;\n\nuse std::time::Duration;\n\nfn main() {}\n",
+    )
+    .unwrap();
+    let source = CONFLICT_REPO_SOURCE
+        .replace("delay: Duration", "delay: std::time::Duration")
+        .replace("_delay: Duration", "_delay: std::time::Duration");
+    fs::write(directory.path().join("src/beans.rs"), source).unwrap();
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    assert!(
+        outcome
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != "W0202"),
+        "{:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+    assert!(code.contains("std::time::Duration"), "{code}");
+}
+
+/// Owned parameters are cloned inside the advice-chain closure so the
+/// non-`move` closure keeps implementing `Fn` for non-`Copy` types. The
+/// compile-level counterpart lives in cargo-spring's compile_proxy.rs.
+#[test]
+fn advised_method_clones_owned_parameters_in_next_closure() {
+    let source = r#"
+use spring::prelude::*;
+
+pub trait Store: Send + Sync {
+    fn save(&self, key: String, tag: &str) -> SpringResult<()>;
+}
+
+#[service]
+pub struct MemoryStore;
+
+impl Store for MemoryStore {
+    fn save(&self, _key: String, _tag: &str) -> SpringResult<()> {
+        Ok(())
+    }
+}
+
+#[aspect(order = 1)]
+pub struct StoreAspect;
+
+impl StoreAspect {
+    #[around("Store.save")]
+    pub(crate) fn around(
+        &self,
+        pjp: &ProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        pjp.proceed()
+    }
+}
+"#;
+    let directory = project(source);
+    let outcome = outcome(&directory);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+    // The owned `String` is cloned for the deferred call; the `&str` passes
+    // through untouched.
+    assert!(
+        code.contains("save(self.target.as_ref(),key.clone(),tag)"),
+        "{code}"
+    );
 }

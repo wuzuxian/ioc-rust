@@ -372,6 +372,18 @@
     background: var(--panel-2); color: var(--cyan); font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere;
   }
   .aspect-foot { margin-top: 12px; display: flex; justify-content: space-between; gap: 10px; color: var(--faint); font-size: 10.5px; }
+  .wiring-search { max-width: 340px; }
+  .wiring-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .wiring-table th {
+    text-align: left; color: var(--faint); font-weight: 600; font-size: 10.5px;
+    text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px;
+    border-bottom: 1px solid var(--border); white-space: nowrap;
+  }
+  .wiring-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .wiring-table tr:last-child td { border-bottom: none; }
+  .wiring-table td.mono { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+  .wiring-table .chip-row { gap: 4px; }
+  .wiring-table .chip-row .badge.selected { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 40%, transparent); }
   .notice {
     display: flex; gap: 10px; padding: 12px 14px; border-radius: 10px;
     border: 1px solid color-mix(in srgb, var(--amber) 28%, transparent);
@@ -494,6 +506,7 @@
         <button class="tab" data-tab="overview" role="tab">Overview</button>
         <button class="tab" data-tab="bean" role="tab">Bean</button>
         <button class="tab" data-tab="graph" role="tab">Dependency graph</button>
+        <button class="tab" data-tab="wiring" role="tab">Wiring decisions <span class="count" id="wiring-count">0</span></button>
         <button class="tab" data-tab="events" role="tab">Events <span class="count" id="events-count">0</span></button>
         <button class="tab" data-tab="config" role="tab">Configuration</button>
         <button class="tab" data-tab="aspects" role="tab">Aspects <span class="count" id="aspects-count">0</span></button>
@@ -511,6 +524,7 @@
     overview: null,
     beans: [],
     aspects: [],
+    wiring: [],
     events: [],
     lastEventId: 0,
     selected: null,
@@ -527,6 +541,7 @@
     config: null,
     configSearch: "",
     configLoaded: false,
+    wiringSearch: "",
     graphKey: "",
     viewKey: "",
   };
@@ -551,6 +566,7 @@
     topFailed: document.getElementById("top-failed"),
     eventsCount: document.getElementById("events-count"),
     aspectsCount: document.getElementById("aspects-count"),
+    wiringCount: document.getElementById("wiring-count"),
     tabs: document.querySelectorAll(".tab"),
   };
 
@@ -697,14 +713,16 @@
     dom.refreshBtn.disabled = true;
     dom.refreshBtn.replaceChildren(h("span", { class: "spinner" }));
     try {
-      const [overview, beansPayload, aspectsPayload] = await Promise.all([
+      const [overview, beansPayload, aspectsPayload, wiringPayload] = await Promise.all([
         api("/api/overview"),
         api("/api/beans"),
         api("/api/aspects"),
+        api("/api/wiring"),
       ]);
       state.overview = overview;
       state.beans = beansPayload.beans || [];
       state.aspects = aspectsPayload.aspects || [];
+      state.wiring = wiringPayload.decisions || [];
       await loadEvents();
       setConnection(true);
       renderTopbar();
@@ -752,6 +770,7 @@
     dom.topFailed.textContent = overview.failed;
     dom.eventsCount.textContent = state.events.length;
     dom.aspectsCount.textContent = state.aspects.length;
+    dom.wiringCount.textContent = state.wiring.length;
   }
 
   function filteredBeans() {
@@ -852,7 +871,7 @@
       state.tab = "bean";
       return;
     }
-    const allowed = ["overview", "bean", "graph", "events", "config", "aspects"];
+    const allowed = ["overview", "bean", "graph", "wiring", "events", "config", "aspects"];
     if (allowed.includes(raw)) state.tab = raw;
   }
 
@@ -860,6 +879,7 @@
     if (state.tab === "overview") renderOverview();
     else if (state.tab === "bean") renderBean();
     else if (state.tab === "graph") renderGraph();
+    else if (state.tab === "wiring") renderWiring();
     else if (state.tab === "events") renderEvents();
     else if (state.tab === "config") renderConfig();
     else if (state.tab === "aspects") renderAspects();
@@ -1039,6 +1059,7 @@
             h("div", { class: "event" },
               h("span", { class: "event-time", text: `@${advice.order}` }),
               h("span", { class: `event-kind ${advice.kind === "around" ? "refresh" : "config"}`, text: advice.kind.replace(/_/g, " ") }),
+              advice.is_async ? h("span", { class: "badge aspect", text: "async" }) : null,
               h("span", { class: "event-main" }, h("span", { class: "mono", text: advice.method }), ` · ${advice.pointcut}`),
             ),
           ))
@@ -1050,8 +1071,24 @@
       events.length ? h("div", { class: "event-list" }, ...events.map(renderEventCompact)) : h("div", { class: "faint", text: "No lifecycle events for this bean yet." }),
     );
 
+    const beanWiring = bean.wiring || [];
+    const decisionsPanel = h("div", { class: "panel", style: "margin-top:16px" },
+      h("div", { class: "panel-head" },
+        h("div", {},
+          h("div", { class: "panel-title", text: "Injection decisions" }),
+          h("div", { class: "panel-sub", text: "How each injection site was resolved at generation time — same data as the wiring report." }),
+        ),
+        h("span", { class: "spacer" }),
+        beanWiring.length ? h("button", { class: "btn", type: "button", text: "All decisions", on: { click: () => setTab("wiring") } }) : null,
+      ),
+      beanWiring.length
+        ? wiringTable(beanWiring)
+        : h("div", { class: "faint", style: "font-size:11.5px;margin-top:4px", text: "No injection points recorded for this bean (no #[inject]/#[autowired]/#[value] sites, or generated before wiring metadata)." }),
+    );
+
     dom.view.replaceChildren(
       header,
+      decisionsPanel,
       h("div", { class: "grid two-col", style: "margin-top:16px" }, wiring, timeline),
     );
   }
@@ -1361,6 +1398,7 @@
       return h("div", { class: "aspect-card" },
         h("div", { class: "aspect-top" },
           h("span", { class: `event-kind ${kindClass}`, text: aspect.kind.replace(/_/g, " ") }),
+          aspect.is_async ? h("span", { class: "badge aspect", text: "async" }) : null,
           h("span", { class: "aspect-method", text: aspect.method }),
           h("span", { class: "spacer" }),
           h("span", { class: `badge ${aspect.active ? "status-created" : ""}`, text: aspect.active ? "active" : "not created" }),
@@ -1384,6 +1422,85 @@
           h("span", { html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg>' }),
           h("span", { text: "Rust AOP is trait-based: advised methods must return spring::SpringResult<T>. Beans without a local trait are not proxied. This is a deliberate compile-time boundary, not a runtime limitation." }),
         ),
+      ),
+    );
+  }
+
+  function renderWiring() {
+    const search = state.wiringSearch.trim().toLowerCase();
+    const searchInput = h("input", {
+      class: "search wiring-search",
+      type: "search",
+      placeholder: "Filter by bean, site, candidate or reason",
+      value: state.wiringSearch,
+      on: {
+        input: (event) => { state.wiringSearch = event.target.value; renderWiring(); },
+        keydown: (event) => { if (event.key === "Escape") { state.wiringSearch = ""; renderWiring(); } },
+      },
+    });
+    const decisions = search
+      ? state.wiring.filter((decision) =>
+          [decision.owner, decision.site, decision.requested, decision.reason,
+            ...(decision.candidates || []), ...(decision.selected || [])]
+            .join(" ").toLowerCase().includes(search))
+      : state.wiring;
+    dom.view.replaceChildren(
+      h("div", { class: "panel" },
+        h("div", { class: "panel-head" },
+          h("div", {},
+            h("div", { class: "panel-title", text: "Wiring decisions" }),
+            h("div", { class: "panel-sub", text: "Runtime mirror of the generated wiring report: every injection site, its candidates and why one was selected." }),
+          ),
+          h("span", { class: "spacer" }),
+          h("span", { class: "badge", text: `${state.wiring.length} decision(s)` }),
+        ),
+        h("div", { style: "display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px" },
+          searchInput,
+          h("span", { class: "faint", style: "font-size:11px", text: "same data as `cargo spring generate --report`" }),
+        ),
+        decisions.length
+          ? wiringTable(decisions)
+          : h("div", { class: "empty", style: "min-height:160px" },
+              h("div", {},
+                h("strong", { text: search ? "No matching decisions" : "No wiring decisions recorded" }),
+                h("p", { text: search
+                  ? "Try a different filter."
+                  : "Beans without injection points — or generated before wiring metadata existed — have no decisions. Run `cargo spring generate` to refresh." }),
+              ),
+            ),
+      ),
+    );
+    const input = dom.view.querySelector(".wiring-search");
+    if (input && search) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
+
+  function wiringTable(decisions, { showOwner = true } = {}) {
+    return h("div", { style: "overflow-x:auto" },
+      h("table", { class: "wiring-table" },
+        h("thead", {}, h("tr", {},
+          showOwner ? h("th", { text: "Bean (owner)" }) : null,
+          h("th", { text: "Injection site" }),
+          h("th", { text: "Requested" }),
+          h("th", { text: "Selected" }),
+          h("th", { text: "Candidates" }),
+          h("th", { text: "Reason" }),
+        )),
+        h("tbody", {}, ...decisions.map((decision) => {
+          const selected = new Set(decision.selected || []);
+          const chips = (name) => h("span", { class: `badge${selected.has(name) ? " selected" : ""}` },
+            selected.has(name) && state.beans.some((bean) => bean.name === name) ? beanLink(name) : name);
+          return h("tr", {},
+            showOwner ? h("td", {}, beanLink(decision.owner)) : null,
+            h("td", { class: "mono", text: decision.site }),
+            h("td", { class: "mono", text: decision.requested }),
+            h("td", {}, h("div", { class: "chip-row" }, ...(decision.selected || []).map(chips))),
+            h("td", {}, h("div", { class: "chip-row" }, ...(decision.candidates || []).map(chips))),
+            h("td", { class: "faint", text: decision.reason }),
+          );
+        })),
       ),
     );
   }

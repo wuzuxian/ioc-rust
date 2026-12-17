@@ -44,11 +44,31 @@ pub fn resolve(mut model: Model, imports: ImportedPackages) -> ResolvedModel {
     let decisions = resolve_dependencies(&mut model, &imports);
     detect_cycles(&mut model);
     validate_accessor_names(&mut model);
+    warn_on_use_import_conflicts(&mut model);
     ResolvedModel {
         model,
         advices,
         imports,
         decisions,
+    }
+}
+
+/// A name imported from two different paths resolves to whichever import was
+/// scanned first; report it instead of leaving the ambiguity silent.
+fn warn_on_use_import_conflicts(model: &mut Model) {
+    for (name, second_path) in &model.use_import_conflicts {
+        let first_path = model
+            .use_imports
+            .get(name)
+            .map(String::as_str)
+            .unwrap_or_default();
+        model.diagnostics.push(Diagnostic::warning(
+            "W0202",
+            format!(
+                "name `{name}` is imported from two paths (`{first_path}` and `{second_path}`); \
+                 generated signatures use the first, qualify the type explicitly to override"
+            ),
+        ));
     }
 }
 

@@ -79,8 +79,8 @@ impl crate::beans::AsyncUserRepo for SlowAsyncUserRepoProxy {
                 let __spring_value: ::spring::SpringResult<crate::beans::User> =
                     <crate::beans::SlowAsyncUserRepo as crate::beans::AsyncUserRepo>::find_delayed(
                         self.target.as_ref(),
-                        id,
-                        delay,
+                        id.clone(),
+                        delay.clone(),
                     )
                     .await;
                 Ok(Box::new(__spring_value) as ::spring::aop::BoxedValue)
@@ -413,6 +413,7 @@ fn __spring_definition_2() -> ::spring::BeanDefinition {
         method: "around".to_string(),
         pointcut: "AsyncUserRepo.find_delayed".to_string(),
         order: 5i32,
+        is_async: true,
     }]);
     builder.factory(__spring_factory_2).build()
 }

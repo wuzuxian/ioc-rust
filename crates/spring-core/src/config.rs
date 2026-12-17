@@ -401,7 +401,7 @@ fn yaml_to_json(path: &Path, text: &str) -> Result<Value, String> {
     #[cfg(feature = "yaml")]
     {
         let _ = path;
-        serde_yaml::from_str::<Value>(text).map_err(|err| err.to_string())
+        serde_yaml_ng::from_str::<Value>(text).map_err(|err| err.to_string())
     }
     #[cfg(not(feature = "yaml"))]
     {

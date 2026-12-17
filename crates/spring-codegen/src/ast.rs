@@ -401,8 +401,11 @@ pub struct Model {
     pub type_paths: BTreeMap<String, String>,
     /// Names brought into scope by `use` imports across the scanned files,
     /// mapped to their absolute paths. Used to qualify generated signatures
-    /// so they do not depend on the generated module's (absent) imports.
+    /// so they do not depend on the generated module's imports.
     pub use_imports: BTreeMap<String, String>,
+    /// Names imported from two different paths (first import wins); resolved
+    /// turns these into a `W0202` warning so the ambiguity is not silent.
+    pub use_import_conflicts: BTreeMap<String, String>,
 }
 
 pub fn scan(project_root: &Path, src_dir: &Path, output: &Path) -> Model {
@@ -416,6 +419,7 @@ struct Scanner {
     output: PathBuf,
     type_paths: BTreeMap<String, String>,
     use_imports: BTreeMap<String, String>,
+    use_import_conflicts: BTreeMap<String, String>,
     ambiguous_type_names: HashSet<String>,
     beans: Vec<Bean>,
     traits: BTreeMap<String, TraitModel>,
@@ -454,6 +458,7 @@ impl Scanner {
             output: output.to_path_buf(),
             type_paths: BTreeMap::new(),
             use_imports: BTreeMap::new(),
+            use_import_conflicts: BTreeMap::new(),
             ambiguous_type_names: HashSet::new(),
             beans: Vec::new(),
             traits: BTreeMap::new(),
@@ -574,13 +579,26 @@ impl Scanner {
     /// Flattens a file's `use` declarations into `name -> absolute path`
     /// entries so generated signatures can be emitted without depending on
     /// the generated module's imports. Globs and `self`/`super` roots are
-    /// skipped; the first import of a name wins.
+    /// skipped; the first import of a name wins and a second import from a
+    /// different path is recorded as a conflict (reported as `W0202`).
     fn collect_use_imports(&mut self, items: &[Item]) {
         for item in items {
             if let Item::Use(item) = item {
                 let mut prefix = String::new();
                 self.collect_use_tree(&item.tree, &mut prefix);
             }
+        }
+    }
+
+    fn record_use_import(&mut self, name: String, full: String) {
+        match self.use_imports.get(&name) {
+            None => {
+                self.use_imports.insert(name, full);
+            }
+            Some(existing) if *existing != full => {
+                self.use_import_conflicts.entry(name).or_insert(full);
+            }
+            Some(_) => {}
         }
     }
 
@@ -606,7 +624,7 @@ impl Scanner {
                 } else {
                     format!("::{prefix}::{name}")
                 };
-                self.use_imports.entry(name).or_insert(full);
+                self.record_use_import(name, full);
             }
             UseTree::Rename(rename) => {
                 let name = rename.rename.to_string();
@@ -615,7 +633,7 @@ impl Scanner {
                 } else {
                     format!("::{prefix}::{}", rename.ident)
                 };
-                self.use_imports.entry(name).or_insert(full);
+                self.record_use_import(name, full);
             }
             UseTree::Glob(_) => {}
             UseTree::Group(group) => {
@@ -1166,6 +1184,7 @@ impl Scanner {
             diagnostics: self.diagnostics,
             type_paths: self.type_paths,
             use_imports: self.use_imports,
+            use_import_conflicts: self.use_import_conflicts,
         }
     }
 

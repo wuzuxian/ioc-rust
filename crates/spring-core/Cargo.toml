@@ -10,7 +10,7 @@ description = "IoC container, configuration and AOP runtime for the Rust Spring 
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml = { workspace = true, optional = true }
+serde_yaml_ng = { workspace = true, optional = true }
 tiny_http.workspace = true
 tokio.workspace = true
 toml.workspace = true
@@ -27,7 +27,7 @@ tracing = ["dep:tracing", "dep:tracing-subscriber"]
 # Optional YAML configuration files (`application.yaml` / `conf/app.yaml`).
 # Without the feature YAML files are rejected with a guiding error instead of
 # being silently skipped, and no YAML dependency is compiled in.
-yaml = ["dep:serde_yaml"]
+yaml = ["dep:serde_yaml_ng"]
 
 [dev-dependencies]
 async-trait.workspace = true

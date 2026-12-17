@@ -638,12 +638,14 @@ fn __spring_definition_5() -> ::spring::BeanDefinition {
             method: "before_greet".to_string(),
             pointcut: "GreetingService.greet".to_string(),
             order: 5i32,
+            is_async: false,
         },
         ::spring::AdviceInfo {
             kind: "around".to_string(),
             method: "around_greet".to_string(),
             pointcut: "GreetingService.greet".to_string(),
             order: 10i32,
+            is_async: false,
         },
     ]);
     let builder = builder.wiring(vec![::spring::WiringInfo {

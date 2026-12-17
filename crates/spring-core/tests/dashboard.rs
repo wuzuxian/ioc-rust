@@ -172,6 +172,45 @@ fn dashboard_root_serves_single_page_app() {
     dashboard.stop();
 }
 #[test]
+fn dashboard_aspects_carry_the_async_marker() {
+    let definition = BeanDefinition::builder("timingAspect")
+        .role(spring_core::BeanRole::Aspect)
+        .advices(vec![
+            spring_core::AdviceInfo {
+                kind: "around".to_string(),
+                method: "around".to_string(),
+                pointcut: "AsyncRepo.load".to_string(),
+                order: 5,
+                is_async: true,
+            },
+            spring_core::AdviceInfo {
+                kind: "before".to_string(),
+                method: "before".to_string(),
+                pointcut: "SyncRepo.load".to_string(),
+                order: 3,
+                is_async: false,
+            },
+        ])
+        .factory(|_| Ok(Arc::new(1u8)))
+        .build();
+    let container = Arc::new(Container::new(Config::empty(), vec![definition]).unwrap());
+    let dashboard = container
+        .start_dashboard(DashboardOptions {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+        })
+        .unwrap();
+    let url = dashboard.url().to_string();
+
+    let (status, body) = request(&url, "GET", "/api/aspects");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"is_async\":true"), "{body}");
+    assert!(body.contains("\"is_async\":false"), "{body}");
+
+    dashboard.stop();
+}
+
+#[test]
 fn post_without_dashboard_header_is_rejected() {
     let definition = BeanDefinition::builder("thing")
         .factory(|_| Ok(Arc::new(1u8)))

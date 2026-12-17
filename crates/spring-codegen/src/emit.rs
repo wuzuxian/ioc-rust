@@ -331,6 +331,33 @@ fn render_proxy(bean: &Bean, resolved: &ResolvedModel) -> TokenStream {
     }
 }
 
+/// Arguments for the target call inside an advice-chain closure: owned
+/// parameters are cloned (a non-`move` closure may not consume them), shared
+/// references pass through unchanged.
+fn deferred_call_args(sig: &syn::Signature, arg_names: &[Ident]) -> Vec<TokenStream> {
+    let owned = sig
+        .inputs
+        .iter()
+        .filter_map(|input| match input {
+            syn::FnArg::Typed(pat_type) => Some(pat_type),
+            syn::FnArg::Receiver(_) => None,
+        })
+        .collect::<Vec<_>>();
+    debug_assert_eq!(
+        owned.len(),
+        arg_names.len(),
+        "arg_names and typed inputs must line up"
+    );
+    arg_names
+        .iter()
+        .zip(owned)
+        .map(|(name, pat_type)| match &*pat_type.ty {
+            syn::Type::Reference(_) => quote! { #name },
+            _ => quote! { #name.clone() },
+        })
+        .collect()
+}
+
 fn render_trait_impl(
     bean: &Bean,
     trait_use: &crate::ast::TraitUse,
@@ -378,6 +405,7 @@ fn render_trait_impl(
                     // borrows the proxy method's parameters so the closure
                     // stays `Fn`; the borrows all live within the awaited
                     // method body.
+                    let call_args = deferred_call_args(&method.sig, arg_names);
                     quote! {
                         #sig {
                             let __spring_join_point = ::spring::aop::JoinPoint::new(
@@ -395,7 +423,7 @@ fn render_trait_impl(
                                     let __spring_value: ::spring::SpringResult<#inner> =
                                         <#struct_path as #trait_path>::#method_ident(
                                             self.target.as_ref()
-                                            #(, #arg_names)*
+                                            #(, #call_args)*
                                         )
                                         .await;
                                     Ok(Box::new(__spring_value) as ::spring::aop::BoxedValue)
@@ -417,6 +445,11 @@ fn render_trait_impl(
                         }
                     }
                 } else {
+                    // Owned parameters are cloned inside the deferred call so
+                    // the non-`move` closure keeps implementing `Fn` even for
+                    // non-`Copy` parameter types; reference parameters pass
+                    // through unchanged.
+                    let call_args = deferred_call_args(&method.sig, arg_names);
                     quote! {
                         #sig {
                             let __spring_join_point = ::spring::aop::JoinPoint::new(
@@ -430,7 +463,7 @@ fn render_trait_impl(
                                 let __spring_value: ::spring::SpringResult<#inner> =
                                     <#struct_path as #trait_path>::#method_ident(
                                         self.target.as_ref()
-                                        #(, #arg_names)*
+                                        #(, #call_args)*
                                     );
                                 Ok(Box::new(__spring_value))
                             };
@@ -542,12 +575,14 @@ fn render_definition(
             let method = LitStr::new(&advice.method, Span::call_site());
             let pointcut = LitStr::new(&advice.pointcut, Span::call_site());
             let order = advice.order;
+            let is_async = advice.is_async;
             quote! {
                 ::spring::AdviceInfo {
                     kind: #kind.to_string(),
                     method: #method.to_string(),
                     pointcut: #pointcut.to_string(),
                     order: #order,
+                    is_async: #is_async,
                 }
             }
         })

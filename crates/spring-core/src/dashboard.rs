@@ -571,6 +571,7 @@ fn aspects(container: &Container) -> Value {
             "method": advice.method,
             "pointcut": advice.pointcut,
             "order": advice.order,
+            "is_async": advice.is_async,
             "active": active,
         }));
     }

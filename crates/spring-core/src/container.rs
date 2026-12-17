@@ -1010,6 +1010,7 @@ mod tests {
                 method: "log".to_string(),
                 pointcut: "*".to_string(),
                 order: 0,
+                is_async: false,
             }])
             .factory(|_| Ok(Arc::new(1u8)))
             .build();
