@@ -115,7 +115,41 @@ fn __spring_factory_0(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
+pub fn __spring_typed_factory_0(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::InMemoryUserRepo {
+        next_id: ctx.config().get_or_json::<i64>("web-demo.next-id", "100")?,
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
 fn __spring_factory_1(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::SlowAsyncUserRepo;
+    let __spring_target = std::sync::Arc::new(__spring_bean);
+    let __spring_advices: Vec<std::sync::Arc<dyn ::spring::aop::Advice>> = vec![];
+    let __spring_chain = ::spring::aop::AdviceChain::new(__spring_advices);
+    let __spring_async_advices: Vec<std::sync::Arc<dyn ::spring::aop::AsyncAdvice>> = vec![
+        std::sync::Arc::new(__SpringAdvice0_async_timing_aspect_around::new(
+            ctx.require::<crate::beans::AsyncTimingAspect>("asyncTimingAspect")?,
+            "AsyncUserRepo.find_delayed",
+            5i32,
+        )) as std::sync::Arc<dyn ::spring::aop::AsyncAdvice>,
+    ];
+    let __spring_async_chain = ::spring::aop::AsyncAdviceChain::new(__spring_async_advices);
+    let __spring_proxy = SlowAsyncUserRepoProxy {
+        target: __spring_target,
+        chain: __spring_chain,
+        async_chain: __spring_async_chain,
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_proxy);
+    Ok(__spring_instance)
+}
+pub fn __spring_typed_factory_1(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::SlowAsyncUserRepo;
@@ -368,7 +402,7 @@ fn __spring_server_10(
         .ok()
         .map(|bean| bean as std::sync::Arc<dyn ::spring::Server>)
 }
-fn __spring_definition_0() -> ::spring::BeanDefinition {
+pub fn __spring_definition_0() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("inMemoryUserRepo")
         .type_name("InMemoryUserRepo")
         .effective_type_name("InMemoryUserRepo")
@@ -382,7 +416,7 @@ fn __spring_definition_0() -> ::spring::BeanDefinition {
     let builder = builder.config_keys(["web-demo.next-id"]);
     builder.factory(__spring_factory_0).build()
 }
-fn __spring_definition_1() -> ::spring::BeanDefinition {
+pub fn __spring_definition_1() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("slowAsyncUserRepo")
         .type_name("SlowAsyncUserRepo")
         .effective_type_name("SlowAsyncUserRepoProxy")
@@ -397,7 +431,7 @@ fn __spring_definition_1() -> ::spring::BeanDefinition {
     let builder = builder.aspects(["asyncTimingAspect"]);
     builder.factory(__spring_factory_1).build()
 }
-fn __spring_definition_2() -> ::spring::BeanDefinition {
+pub fn __spring_definition_2() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("asyncTimingAspect")
         .type_name("AsyncTimingAspect")
         .effective_type_name("AsyncTimingAspect")
@@ -417,7 +451,7 @@ fn __spring_definition_2() -> ::spring::BeanDefinition {
     }]);
     builder.factory(__spring_factory_2).build()
 }
-fn __spring_definition_3() -> ::spring::BeanDefinition {
+pub fn __spring_definition_3() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("userController")
         .type_name("UserController")
         .effective_type_name("UserController")
@@ -457,7 +491,7 @@ fn __spring_definition_3() -> ::spring::BeanDefinition {
     ]);
     builder.factory(__spring_factory_3).build()
 }
-fn __spring_definition_4() -> ::spring::BeanDefinition {
+pub fn __spring_definition_4() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("authMiddleware")
         .type_name("AuthMiddleware")
         .effective_type_name("AuthMiddleware")
@@ -470,7 +504,7 @@ fn __spring_definition_4() -> ::spring::BeanDefinition {
         .source("src/beans.rs", 235u32);
     builder.factory(__spring_factory_4).build()
 }
-fn __spring_definition_5() -> ::spring::BeanDefinition {
+pub fn __spring_definition_5() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("demoErrorEncoder")
         .type_name("DemoErrorEncoder")
         .effective_type_name("DemoErrorEncoder")
@@ -483,7 +517,7 @@ fn __spring_definition_5() -> ::spring::BeanDefinition {
         .source("src/beans.rs", 265u32);
     builder.factory(__spring_factory_5).build()
 }
-fn __spring_definition_6() -> ::spring::BeanDefinition {
+pub fn __spring_definition_6() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("asyncTimingMiddleware")
         .type_name("AsyncTimingMiddleware")
         .effective_type_name("AsyncTimingMiddleware")
@@ -496,7 +530,7 @@ fn __spring_definition_6() -> ::spring::BeanDefinition {
         .source("src/beans.rs", 297u32);
     builder.factory(__spring_factory_6).build()
 }
-fn __spring_definition_7() -> ::spring::BeanDefinition {
+pub fn __spring_definition_7() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("webConfig")
         .type_name("WebConfig")
         .effective_type_name("WebConfig")
@@ -513,7 +547,7 @@ fn __spring_definition_7() -> ::spring::BeanDefinition {
     ]);
     builder.factory(__spring_factory_7).build()
 }
-fn __spring_definition_8() -> ::spring::BeanDefinition {
+pub fn __spring_definition_8() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("asyncConfig")
         .type_name("AsyncConfig")
         .effective_type_name("AsyncConfig")
@@ -526,7 +560,7 @@ fn __spring_definition_8() -> ::spring::BeanDefinition {
         .source("src/beans.rs", 341u32);
     builder.factory(__spring_factory_8).build()
 }
-fn __spring_definition_9() -> ::spring::BeanDefinition {
+pub fn __spring_definition_9() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("warmupTasks")
         .type_name("WarmupTasks")
         .effective_type_name("WarmupTasks")
@@ -540,7 +574,7 @@ fn __spring_definition_9() -> ::spring::BeanDefinition {
     let builder = builder.runner(__spring_runner_9);
     builder.factory(__spring_factory_9).build()
 }
-fn __spring_definition_10() -> ::spring::BeanDefinition {
+pub fn __spring_definition_10() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("httpServer")
         .type_name("AxumWebServer")
         .effective_type_name("AxumWebServer")
@@ -579,7 +613,7 @@ fn __spring_definition_10() -> ::spring::BeanDefinition {
     ]));
     builder.factory(__spring_factory_10).build()
 }
-fn __spring_definition_11() -> ::spring::BeanDefinition {
+pub fn __spring_definition_11() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("remoteClient")
         .type_name("RemoteClient")
         .effective_type_name("RemoteClient")
@@ -593,7 +627,7 @@ fn __spring_definition_11() -> ::spring::BeanDefinition {
     let builder = builder.dependencies(["asyncConfig"]);
     builder.factory(__spring_factory_11).build()
 }
-fn __spring_definition_12() -> ::spring::BeanDefinition {
+pub fn __spring_definition_12() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("webRoutes")
         .type_name("RouteTable")
         .effective_type_name("RouteTable")

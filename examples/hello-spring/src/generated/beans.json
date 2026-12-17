@@ -10,6 +10,7 @@
         "loggingAspect",
         "inMemoryGreetingRepository"
       ],
+      "destroy_fn": "generated::__spring_typed_destroy_0",
       "effective_path": "generated::GreetingServiceImplProxy",
       "lazy": false,
       "name": "greetingService",
@@ -22,12 +23,25 @@
       "struct_name": "GreetingServiceImpl",
       "traits": [
         {
+          "methods": [
+            {
+              "is_async": false,
+              "name": "greet",
+              "params": [
+                "& str"
+              ],
+              "result": ":: spring :: SpringResult < String >",
+              "result_inner": "String",
+              "spring_result": true
+            }
+          ],
           "name": "GreetingService",
           "path": "beans::GreetingService",
           "proxy_supported": true
         }
       ],
       "type_path": "beans::GreetingServiceImpl",
+      "typed_factory": "generated::__spring_typed_factory_0",
       "wiring": [
         {
           "candidates": [
@@ -167,6 +181,69 @@
       ]
     },
     {
+      "accessor": "generated::get_cross_crate_aspect",
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "beans::CrossCrateAspect",
+      "lazy": false,
+      "name": "crossCrateAspect",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "aspect",
+      "scope": "singleton",
+      "source": "src/beans.rs:131:12",
+      "struct_name": "CrossCrateAspect",
+      "traits": [],
+      "type_path": "beans::CrossCrateAspect"
+    },
+    {
+      "accessor": "generated::get_cross_crate_check",
+      "config_keys": [],
+      "dependencies": [
+        "inMemoryGreetingRepository",
+        "inMemoryFarewellRepository"
+      ],
+      "effective_path": "beans::CrossCrateCheck",
+      "lazy": false,
+      "name": "crossCrateCheck",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "service",
+      "scope": "singleton",
+      "source": "src/beans.rs:168:12",
+      "struct_name": "CrossCrateCheck",
+      "traits": [],
+      "type_path": "beans::CrossCrateCheck",
+      "wiring": [
+        {
+          "candidates": [
+            "inMemoryGreetingRepository"
+          ],
+          "owner": "crossCrateCheck",
+          "reason": "only candidate",
+          "requested": "trait `GreetingRepository`",
+          "selected": [
+            "inMemoryGreetingRepository"
+          ],
+          "site": "field `repository`"
+        },
+        {
+          "candidates": [
+            "inMemoryFarewellRepository"
+          ],
+          "owner": "crossCrateCheck",
+          "reason": "only candidate",
+          "requested": "trait `FarewellRepository`",
+          "selected": [
+            "inMemoryFarewellRepository"
+          ],
+          "site": "field `farewell`"
+        }
+      ]
+    },
+    {
       "accessor": "generated::get_startup_tasks",
       "config_keys": [],
       "dependencies": [],
@@ -178,7 +255,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:128:12",
+      "source": "src/beans.rs:190:12",
       "struct_name": "StartupTasks",
       "traits": [],
       "type_path": "beans::StartupTasks"
@@ -195,7 +272,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:141:12",
+      "source": "src/beans.rs:203:12",
       "struct_name": "Heartbeat",
       "traits": [],
       "type_path": "beans::Heartbeat"
@@ -212,16 +289,37 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:168:12",
+      "source": "src/beans.rs:230:12",
       "struct_name": "TrimFilter",
       "traits": [
         {
+          "methods": [
+            {
+              "is_async": false,
+              "name": "label",
+              "params": [],
+              "result": "String",
+              "result_inner": null,
+              "spring_result": false
+            },
+            {
+              "is_async": false,
+              "name": "apply",
+              "params": [
+                "String"
+              ],
+              "result": "String",
+              "result_inner": null,
+              "spring_result": false
+            }
+          ],
           "name": "GreetingFilter",
           "path": "beans::GreetingFilter",
           "proxy_supported": true
         }
       ],
-      "type_path": "beans::TrimFilter"
+      "type_path": "beans::TrimFilter",
+      "typed_factory": "generated::__spring_typed_factory_10"
     },
     {
       "accessor": "generated::get_mark_filter",
@@ -235,16 +333,37 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:181:12",
+      "source": "src/beans.rs:243:12",
       "struct_name": "MarkFilter",
       "traits": [
         {
+          "methods": [
+            {
+              "is_async": false,
+              "name": "label",
+              "params": [],
+              "result": "String",
+              "result_inner": null,
+              "spring_result": false
+            },
+            {
+              "is_async": false,
+              "name": "apply",
+              "params": [
+                "String"
+              ],
+              "result": "String",
+              "result_inner": null,
+              "spring_result": false
+            }
+          ],
           "name": "GreetingFilter",
           "path": "beans::GreetingFilter",
           "proxy_supported": true
         }
       ],
-      "type_path": "beans::MarkFilter"
+      "type_path": "beans::MarkFilter",
+      "typed_factory": "generated::__spring_typed_factory_11"
     },
     {
       "accessor": "generated::get_counter_filter",
@@ -258,16 +377,37 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:194:12",
+      "source": "src/beans.rs:256:12",
       "struct_name": "CounterFilter",
       "traits": [
         {
+          "methods": [
+            {
+              "is_async": false,
+              "name": "label",
+              "params": [],
+              "result": "String",
+              "result_inner": null,
+              "spring_result": false
+            },
+            {
+              "is_async": false,
+              "name": "apply",
+              "params": [
+                "String"
+              ],
+              "result": "String",
+              "result_inner": null,
+              "spring_result": false
+            }
+          ],
           "name": "GreetingFilter",
           "path": "beans::GreetingFilter",
           "proxy_supported": true
         }
       ],
-      "type_path": "beans::CounterFilter"
+      "type_path": "beans::CounterFilter",
+      "typed_factory": "generated::__spring_typed_factory_12"
     },
     {
       "accessor": "generated::get_greeting_pipeline",
@@ -285,7 +425,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:208:12",
+      "source": "src/beans.rs:270:12",
       "struct_name": "GreetingPipeline",
       "traits": [],
       "type_path": "beans::GreetingPipeline",
@@ -323,7 +463,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:226:12",
+      "source": "src/beans.rs:288:12",
       "struct_name": "RetryPolicy",
       "traits": [],
       "type_path": "beans::RetryPolicy"
@@ -342,7 +482,7 @@
       "public": true,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:251:12",
+      "source": "src/beans.rs:313:12",
       "struct_name": "InfraConfig",
       "traits": [],
       "type_path": "beans::InfraConfig"
@@ -362,7 +502,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:272:12",
+      "source": "src/beans.rs:334:12",
       "struct_name": "PoolReporter",
       "traits": [],
       "type_path": "beans::PoolReporter",
@@ -395,6 +535,12 @@
     },
     {
       "accessor": "generated::get_dev_banner",
+      "condition": {
+        "kind": "profile",
+        "profiles": [
+          "dev"
+        ]
+      },
       "config_keys": [],
       "dependencies": [],
       "effective_path": "beans::DevBanner",
@@ -405,13 +551,19 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:288:12",
+      "source": "src/beans.rs:350:12",
       "struct_name": "DevBanner",
       "traits": [],
       "type_path": "beans::DevBanner"
     },
     {
       "accessor": "generated::get_prod_guard",
+      "condition": {
+        "kind": "profile",
+        "profiles": [
+          "prod"
+        ]
+      },
       "config_keys": [],
       "dependencies": [],
       "effective_path": "beans::ProdGuard",
@@ -422,7 +574,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:299:12",
+      "source": "src/beans.rs:361:12",
       "struct_name": "ProdGuard",
       "traits": [],
       "type_path": "beans::ProdGuard"
@@ -439,7 +591,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:309:12",
+      "source": "src/beans.rs:371:12",
       "struct_name": "LazyKnight",
       "traits": [
         {
@@ -476,7 +628,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:323:12",
+      "source": "src/beans.rs:385:12",
       "struct_name": "LazySquire",
       "traits": [
         {
@@ -513,7 +665,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:339:12",
+      "source": "src/beans.rs:401:12",
       "struct_name": "LazyWiringCheck",
       "traits": [],
       "type_path": "beans::LazyWiringCheck",
@@ -558,7 +710,7 @@
       "public": true,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:259:19",
+      "source": "src/beans.rs:321:19",
       "struct_name": "ConnectionPool",
       "traits": [],
       "type_path": "beans::ConnectionPool"
@@ -577,15 +729,41 @@
       "public": true,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:266:19",
+      "source": "src/beans.rs:328:19",
       "struct_name": "AuditSink",
       "traits": [],
       "type_path": "beans::AuditSink"
     }
   ],
+  "definition_builders": [
+    "generated::__spring_definition_0",
+    "generated::__spring_definition_1",
+    "generated::__spring_definition_2",
+    "generated::__spring_definition_3",
+    "generated::__spring_definition_4",
+    "generated::__spring_definition_5",
+    "generated::__spring_definition_6",
+    "generated::__spring_definition_7",
+    "generated::__spring_definition_8",
+    "generated::__spring_definition_9",
+    "generated::__spring_definition_10",
+    "generated::__spring_definition_11",
+    "generated::__spring_definition_12",
+    "generated::__spring_definition_13",
+    "generated::__spring_definition_14",
+    "generated::__spring_definition_15",
+    "generated::__spring_definition_16",
+    "generated::__spring_definition_17",
+    "generated::__spring_definition_18",
+    "generated::__spring_definition_19",
+    "generated::__spring_definition_20",
+    "generated::__spring_definition_21",
+    "generated::__spring_definition_22",
+    "generated::__spring_definition_23"
+  ],
   "definitions_path": "generated::definitions",
   "generator": "cargo-spring",
   "module": "generated",
   "package": "hello-spring",
-  "schema": 1
+  "schema": 2
 }

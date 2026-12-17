@@ -1,6 +1,47 @@
 {
   "beans": [
     {
+      "accessor": "generated::get_in_memory_farewell_repository",
+      "condition": {
+        "key": "greeting.farewell",
+        "kind": "property",
+        "value": null
+      },
+      "config_keys": [],
+      "dependencies": [],
+      "effective_path": "farewell::InMemoryFarewellRepository",
+      "lazy": false,
+      "name": "inMemoryFarewellRepository",
+      "primary": false,
+      "proxied": false,
+      "public": true,
+      "role": "repository",
+      "scope": "singleton",
+      "source": "src/farewell.rs:12:12",
+      "struct_name": "InMemoryFarewellRepository",
+      "traits": [
+        {
+          "methods": [
+            {
+              "is_async": false,
+              "name": "farewell",
+              "params": [
+                "& str"
+              ],
+              "result": ":: spring :: SpringResult < String >",
+              "result_inner": "String",
+              "spring_result": true
+            }
+          ],
+          "name": "FarewellRepository",
+          "path": "farewell::FarewellRepository",
+          "proxy_supported": true
+        }
+      ],
+      "type_path": "farewell::InMemoryFarewellRepository",
+      "typed_factory": "generated::__spring_typed_factory_0"
+    },
+    {
       "accessor": "generated::get_in_memory_greeting_repository",
       "config_keys": [
         "greeting.name"
@@ -14,21 +55,46 @@
       "public": true,
       "role": "repository",
       "scope": "singleton",
-      "source": "src/repository.rs:8:12",
+      "source": "src/repository.rs:12:12",
       "struct_name": "InMemoryGreetingRepository",
       "traits": [
         {
+          "methods": [
+            {
+              "is_async": false,
+              "name": "find_name",
+              "params": [],
+              "result": "String",
+              "result_inner": null,
+              "spring_result": false
+            },
+            {
+              "is_async": false,
+              "name": "find_message",
+              "params": [
+                "& str"
+              ],
+              "result": ":: spring :: SpringResult < String >",
+              "result_inner": "String",
+              "spring_result": true
+            }
+          ],
           "name": "GreetingRepository",
           "path": "repository::GreetingRepository",
           "proxy_supported": true
         }
       ],
-      "type_path": "repository::InMemoryGreetingRepository"
+      "type_path": "repository::InMemoryGreetingRepository",
+      "typed_factory": "generated::__spring_typed_factory_1"
     }
+  ],
+  "definition_builders": [
+    "generated::__spring_definition_0",
+    "generated::__spring_definition_1"
   ],
   "definitions_path": "generated::definitions",
   "generator": "cargo-spring",
   "module": "generated",
   "package": "greeting-lib",
-  "schema": 1
+  "schema": 2
 }

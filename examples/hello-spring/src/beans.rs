@@ -1,6 +1,6 @@
 use spring::prelude::*;
 
-use greeting_lib::GreetingRepository;
+use greeting_lib::{FarewellRepository, GreetingRepository};
 
 pub trait GreetingService: Send + Sync {
     fn greet(&self, greeting: &str) -> SpringResult<String>;
@@ -121,6 +121,68 @@ impl LoggingAspect {
             started.elapsed()
         ));
         Ok(result)
+    }
+}
+
+/// Application-side aspect weaving into beans exported by `greeting-lib`.
+/// The generated `AppProxy` chains these advices outside the library's own
+/// proxy, so application notifications wrap library notifications.
+#[aspect(order = 20)]
+pub struct CrossCrateAspect;
+
+impl CrossCrateAspect {
+    #[before("GreetingRepository.find_message", order = 5)]
+    pub(crate) fn before(&self, join_point: &JoinPoint) {
+        println!("[cross-crate before] {}", join_point.signature());
+    }
+
+    #[around("GreetingRepository.find_message")]
+    pub(crate) fn around_message(
+        &self,
+        proceeding: &ProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        let result = proceeding.proceed()?;
+        let rewritten = match result.downcast::<SpringResult<String>>() {
+            Ok(value) => Box::new((*value).map(|message| message.to_uppercase()))
+                as Box<dyn std::any::Any + Send + Sync>,
+            Err(result) => result,
+        };
+        Ok(rewritten)
+    }
+
+    #[around("FarewellRepository.farewell")]
+    pub(crate) fn around_farewell(
+        &self,
+        proceeding: &ProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        println!("[cross-crate around] advising a conditional library bean");
+        proceeding.proceed()
+    }
+}
+
+/// Runner asserting the cross-crate advices actually rewrote the library
+/// call: the application `around` uppercases the message (outer chain) while
+/// the library answers underneath, and the condition-gated farewell bean is
+/// woven like a local one.
+#[service]
+pub struct CrossCrateCheck {
+    #[inject]
+    pub(crate) repository: Arc<dyn GreetingRepository>,
+    #[inject]
+    pub(crate) farewell: Arc<dyn FarewellRepository>,
+}
+
+impl Runner for CrossCrateCheck {
+    fn run(&self, _ctx: &AppContext) -> SpringResult<()> {
+        let message = self.repository.find_message("M11")?;
+        assert_eq!(
+            message, "WELCOME, M11! GREETINGS FROM RUSTACEAN.",
+            "cross-crate around advice should rewrite the message"
+        );
+        println!("[runner] cross-crate advice rewrote the message: {message}");
+        let farewell = self.farewell.farewell("M11")?;
+        println!("[runner] conditional library bean answered: {farewell}");
+        Ok(())
     }
 }
 

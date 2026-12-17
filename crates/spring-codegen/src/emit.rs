@@ -5,6 +5,7 @@ use quote::{format_ident, quote};
 use syn::LitStr;
 
 use crate::ast::{AdviceKind, Bean, ConditionSpec, Construction, LifecycleKind};
+use crate::imports::ImportedBean;
 use crate::resolve::{AdvicePlan, ResolvedModel};
 
 pub fn render(resolved: &ResolvedModel) -> String {
@@ -32,7 +33,7 @@ pub fn render(resolved: &ResolvedModel) -> String {
             .as_ref()
             .map(|_| format_ident!("__spring_destroy_{index}"));
         if let Some(ident) = &destroy_ident {
-            lifecycle_functions.push(render_destroy(bean, ident));
+            lifecycle_functions.push(render_destroy(bean, ident, quote!()));
         }
         let runner_ident = matches!(
             bean.lifecycle,
@@ -51,7 +52,7 @@ pub fn render(resolved: &ResolvedModel) -> String {
             lifecycle_functions.push(render_lifecycle_caster(bean, ident, bean.lifecycle));
         }
 
-        factories.push(render_factory(bean, resolved, &factory_ident));
+        factories.push(render_factory(bean, resolved, &factory_ident, quote!()));
         definition_functions.push(render_definition(
             bean,
             index,
@@ -67,38 +68,105 @@ pub fn render(resolved: &ResolvedModel) -> String {
         pushes.push(quote! {
             definitions.push(#definition_ident());
         });
+
+        // Cross-crate exports: public beans with a proxyable public trait
+        // get a typed factory (identical body, exported under a stable name)
+        // so applications can weave advices around the original through the
+        // app-side wrap proxy. Beans with `#[pre_destroy]` also export a
+        // destroy passthrough the replacement definition forwards to.
+        if exportable(bean, model) {
+            let typed_factory_ident = format_ident!("__spring_typed_factory_{index}");
+            factories.push(render_factory(
+                bean,
+                resolved,
+                &typed_factory_ident,
+                quote!(pub),
+            ));
+            if bean.pre_destroy.is_some() {
+                let typed_destroy_ident = format_ident!("__spring_typed_destroy_{index}");
+                lifecycle_functions.push(render_destroy(bean, &typed_destroy_ident, quote!(pub)));
+            }
+        }
     }
     let definition_count = pushes.len();
 
     let accessors: Vec<TokenStream> = model.beans.iter().map(render_accessor).collect();
-    let imported_definitions: Vec<TokenStream> = resolved
-        .imports
-        .packages
-        .iter()
-        .map(|package| {
+
+    // Cross-crate imports: libraries with advised beans switch from the
+    // aggregate `definitions.extend` to per-bean pushes so the advised beans
+    // can be swapped for app-side replacement definitions; the rest keep the
+    // aggregate import (and generated code stays identical to before).
+    let mut imported_definitions = Vec::new();
+    let mut imported_functions = Vec::new();
+    let mut imported_accessors = Vec::new();
+    let mut imported_capacity = 0usize;
+    for package in &resolved.imports.packages {
+        if !package.beans.iter().any(|bean| bean.advised()) {
             let path = &package.definitions_path;
-            quote! {
+            imported_definitions.push(quote! {
                 definitions.extend(#path());
+            });
+            continue;
+        }
+        let alias = crate::ast::snake_case(&package.crate_alias);
+        for (index, bean) in package.beans.iter().enumerate() {
+            if bean.advised() {
+                let suffix = format!("{alias}_{}", crate::ast::snake_case(&bean.name));
+                let factory_ident = format_ident!("__spring_imported_factory_{suffix}");
+                let definition_ident = format_ident!("__spring_imported_definition_{suffix}");
+                let destroy_ident = bean
+                    .destroy_fn
+                    .as_ref()
+                    .map(|_| format_ident!("__spring_imported_destroy_{suffix}"));
+                imported_functions.push(render_imported_proxy(bean));
+                imported_functions.push(render_imported_factory(bean, resolved, &factory_ident));
+                if let Some(ident) = &destroy_ident {
+                    imported_functions.push(render_imported_destroy(bean, ident));
+                }
+                imported_functions.push(render_imported_definition(
+                    bean,
+                    index,
+                    resolved,
+                    &factory_ident,
+                    destroy_ident.as_ref(),
+                    &definition_ident,
+                ));
+                imported_accessors.push(render_imported_accessor(bean));
+                imported_definitions.push(quote! {
+                    definitions.push(#definition_ident());
+                });
+            } else {
+                let path = bean
+                    .definition_builder
+                    .as_ref()
+                    .expect("schema 2 beans always carry a definition builder");
+                imported_definitions.push(quote! {
+                    definitions.push(#path());
+                });
             }
-        })
-        .collect();
+            imported_capacity += 1;
+        }
+    }
+    let capacity = definition_count + imported_capacity;
 
     let tokens = quote! {
         #(#adapters)*
         #(#proxies)*
+        #(#imported_functions)*
         #(#factories)*
         #(#lifecycle_functions)*
         #(#definition_functions)*
 
         /// Generated bean definitions. Register with `SpringApplication`.
         pub fn definitions() -> Vec<::spring::BeanDefinition> {
-            let mut definitions = Vec::with_capacity(#definition_count);
+            let mut definitions = Vec::with_capacity(#capacity);
             #(#imported_definitions)*
             #(#pushes)*
             definitions
         }
 
         #(#accessors)*
+        #(#imported_accessors)*
     };
 
     let header = "\
@@ -678,7 +746,7 @@ fn render_definition(
     }
 
     quote! {
-        fn #definition_ident() -> ::spring::BeanDefinition {
+        pub fn #definition_ident() -> ::spring::BeanDefinition {
             let builder = ::spring::BeanDefinition::builder(#name)
                 .type_name(#type_name)
                 .effective_type_name(#effective_type_name)
@@ -743,7 +811,7 @@ fn render_condition(spec: &ConditionSpec) -> TokenStream {
     }
 }
 
-fn render_destroy(bean: &Bean, ident: &Ident) -> TokenStream {
+fn render_destroy(bean: &Bean, ident: &Ident, visibility: TokenStream) -> TokenStream {
     let bean_name = &bean.name;
     let target = effective_type_path(bean);
     let body = match &bean.pre_destroy {
@@ -789,7 +857,7 @@ fn render_destroy(bean: &Bean, ident: &Ident) -> TokenStream {
     };
 
     quote! {
-        fn #ident(instance: &::spring::BeanInstance) -> ::spring::SpringResult<()> {
+        #visibility fn #ident(instance: &::spring::BeanInstance) -> ::spring::SpringResult<()> {
             let bean = instance.downcast_ref::<#target>().ok_or_else(|| {
                 ::spring::SpringError::lifecycle(
                     #bean_name,
@@ -886,7 +954,12 @@ fn render_lifecycle_caster(bean: &Bean, ident: &Ident, kind: LifecycleKind) -> T
     }
 }
 
-fn render_factory(bean: &Bean, resolved: &ResolvedModel, factory_ident: &Ident) -> TokenStream {
+fn render_factory(
+    bean: &Bean,
+    resolved: &ResolvedModel,
+    factory_ident: &Ident,
+    visibility: TokenStream,
+) -> TokenStream {
     let construction = match &bean.construction {
         Some(construction) => render_construction(bean, construction),
         None => quote! {
@@ -988,7 +1061,7 @@ fn render_factory(bean: &Bean, resolved: &ResolvedModel, factory_ident: &Ident) 
     };
 
     quote! {
-        fn #factory_ident(
+        #visibility fn #factory_ident(
             ctx: &::spring::Container,
         ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
             #construction
@@ -1140,4 +1213,437 @@ fn advice_adapter_name(advice: &AdvicePlan) -> Ident {
         crate::ast::snake_case(&advice.aspect_struct),
         crate::ast::snake_case(&advice.method)
     )
+}
+
+/// True when the bean participates in cross-crate exports: a public bean
+/// implementing at least one public, proxyable trait. Those get a typed
+/// factory (and, with `#[pre_destroy]`, a destroy passthrough) under stable
+/// names that schema 2 metadata publishes.
+fn exportable(bean: &Bean, model: &crate::ast::Model) -> bool {
+    bean.public
+        && bean.traits.iter().any(|trait_use| {
+            trait_use.proxy_supported
+                && model
+                    .traits
+                    .get(&trait_use.name)
+                    .map(|trait_model| trait_model.public)
+                    .unwrap_or(false)
+        })
+}
+
+/// The app-side wrap proxy for an advised imported bean. Application advices
+/// run outside the library's own chain: advised methods dispatch the app
+/// chain around a deferred call into `inner` (the library original — plain
+/// instance or library proxy — behind the trait object), pass-through
+/// methods forward unchanged.
+fn render_imported_proxy(bean: &ImportedBean) -> TokenStream {
+    let Some(trait_use) = bean.primary_trait() else {
+        return quote!();
+    };
+    let proxy = format_ident!("{}AppProxy", bean.struct_name);
+    let trait_path = &trait_use.path;
+    let bean_name = &bean.name;
+    let struct_name = &bean.struct_name;
+    let trait_name = &trait_use.name;
+    let advised = bean
+        .advised_methods
+        .get(&trait_use.name)
+        .cloned()
+        .unwrap_or_default();
+    let impl_attr = if trait_use.methods.iter().any(|method| method.is_async) {
+        quote! { #[::spring::async_trait] }
+    } else {
+        quote! {}
+    };
+
+    let methods: Vec<TokenStream> = trait_use
+        .methods
+        .iter()
+        .map(|method| {
+            let sig = import_method_signature(method);
+            let method_ident = format_ident!("{}", method.name);
+            let method_name = &method.name;
+            let arg_names: Vec<Ident> = (0..method.params.len())
+                .map(|index| format_ident!("__spring_arg_{index}"))
+                .collect();
+            if advised.contains(method_name) {
+                let Some(inner) = &method.result else {
+                    return quote! {
+                        #sig {
+                            unreachable!("advised method without SpringResult<T> passed validation")
+                        }
+                    };
+                };
+                let call_args = imported_deferred_call_args(&method.params, &arg_names);
+                if method.is_async {
+                    quote! {
+                        #sig {
+                            let __spring_join_point = ::spring::aop::JoinPoint::new(
+                                #bean_name,
+                                #struct_name,
+                                Some(#trait_name),
+                                #method_name,
+                                vec![#(format!("{:?}", #arg_names)),*],
+                            );
+                            let __spring_next = || {
+                                let __spring_future: ::spring::async_rt::BoxFuture<
+                                    '_,
+                                    ::spring::SpringResult<::spring::aop::BoxedValue>,
+                                > = Box::pin(async {
+                                    let __spring_value: ::spring::SpringResult<#inner> =
+                                        #trait_path::#method_ident(
+                                            self.inner.as_ref()
+                                            #(, #call_args)*
+                                        )
+                                        .await;
+                                    Ok(Box::new(__spring_value) as ::spring::aop::BoxedValue)
+                                });
+                                __spring_future
+                            };
+                            match self.async_chain.invoke(&__spring_join_point, &__spring_next).await {
+                                Ok(__spring_value) => {
+                                    match __spring_value.downcast::<::spring::SpringResult<#inner>>() {
+                                        Ok(__spring_value) => *__spring_value,
+                                        Err(_) => Err(::spring::SpringError::aop(format!(
+                                            "AOP result type mismatch for {}::{}",
+                                            #trait_name, #method_name
+                                        ))),
+                                    }
+                                }
+                                Err(__spring_error) => Err(__spring_error),
+                            }
+                        }
+                    }
+                } else {
+                    quote! {
+                        #sig {
+                            let __spring_join_point = ::spring::aop::JoinPoint::new(
+                                #bean_name,
+                                #struct_name,
+                                Some(#trait_name),
+                                #method_name,
+                                vec![#(format!("{:?}", #arg_names)),*],
+                            );
+                            let __spring_next = || -> ::spring::SpringResult<::spring::aop::BoxedValue> {
+                                let __spring_value: ::spring::SpringResult<#inner> =
+                                    #trait_path::#method_ident(
+                                        self.inner.as_ref()
+                                        #(, #call_args)*
+                                    );
+                                Ok(Box::new(__spring_value))
+                            };
+                            match self.chain.invoke(&__spring_join_point, &__spring_next) {
+                                Ok(__spring_value) => {
+                                    match __spring_value.downcast::<::spring::SpringResult<#inner>>() {
+                                        Ok(__spring_value) => *__spring_value,
+                                        Err(_) => Err(::spring::SpringError::aop(format!(
+                                            "AOP result type mismatch for {}::{}",
+                                            #trait_name, #method_name
+                                        ))),
+                                    }
+                                }
+                                Err(__spring_error) => Err(__spring_error),
+                            }
+                        }
+                    }
+                }
+            } else {
+                let dot_await = if method.is_async {
+                    quote!(.await)
+                } else {
+                    quote!()
+                };
+                quote! {
+                    #sig {
+                        #trait_path::#method_ident(
+                            self.inner.as_ref()
+                            #(, #arg_names)*
+                        )
+                        #dot_await
+                    }
+                }
+            }
+        })
+        .collect();
+
+    quote! {
+        pub struct #proxy {
+            inner: std::sync::Arc<dyn #trait_path>,
+            // Erased handle to the same construction, kept so the destroy
+            // hook can forward to the library's destroy passthrough.
+            inner_any: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+            chain: ::spring::aop::AdviceChain,
+            async_chain: ::spring::aop::AsyncAdviceChain,
+        }
+
+        #impl_attr
+        impl #trait_path for #proxy {
+            #(#methods)*
+        }
+    }
+}
+
+/// Rebuilds a method signature from schema 2 metadata. Parameter names are
+/// synthetic — Rust matches impl parameters by position and type, not name.
+fn import_method_signature(method: &crate::imports::ImportedTraitMethod) -> TokenStream {
+    let function = if method.is_async {
+        quote!(async fn)
+    } else {
+        quote!(fn)
+    };
+    let name = format_ident!("{}", method.name);
+    let params = method.params.iter().enumerate().map(|(index, ty)| {
+        let arg = format_ident!("__spring_arg_{index}");
+        quote!(#arg: #ty)
+    });
+    let output = match &method.output {
+        Some(ty) => quote!( -> #ty),
+        None => quote!(),
+    };
+    quote! { #function #name(&self #(, #params)*) #output }
+}
+
+/// Same clone semantics as `deferred_call_args`, driven by metadata types.
+fn imported_deferred_call_args(params: &[syn::Type], arg_names: &[Ident]) -> Vec<TokenStream> {
+    params
+        .iter()
+        .zip(arg_names)
+        .map(|(ty, name)| match ty {
+            syn::Type::Reference(_) => quote! { #name },
+            _ => quote! { #name.clone() },
+        })
+        .collect()
+}
+
+/// The replacement factory for an advised imported bean: construct the
+/// original through the library's typed factory, recover the concrete
+/// storage type published in metadata, expose it as the trait object, and
+/// chain the application advices around it.
+fn render_imported_factory(
+    bean: &ImportedBean,
+    resolved: &ResolvedModel,
+    factory_ident: &Ident,
+) -> TokenStream {
+    let Some(trait_use) = bean.primary_trait() else {
+        return quote!();
+    };
+    let trait_path = &trait_use.path;
+    let typed_factory = bean
+        .typed_factory
+        .as_ref()
+        .expect("advised imported beans carry a typed factory");
+    let effective_path = &bean.effective_path;
+    let proxy = format_ident!("{}AppProxy", bean.struct_name);
+
+    let mut sync_advices: Vec<TokenStream> = Vec::new();
+    let mut async_advices: Vec<TokenStream> = Vec::new();
+    for advice_index in &bean.proxy_advices {
+        let advice = &resolved.advices[*advice_index];
+        let adapter = advice_adapter_name(advice);
+        let aspect_path = &advice.aspect_path;
+        let aspect_bean = &advice.aspect_bean;
+        let pointcut = &advice.pointcut;
+        let order = advice.order;
+        let construction = quote! {
+            std::sync::Arc::new(#adapter::new(
+                ctx.require::<#aspect_path>(#aspect_bean)?,
+                #pointcut,
+                #order,
+            ))
+        };
+        if advice.is_async {
+            async_advices.push(quote! {
+                #construction as std::sync::Arc<dyn ::spring::aop::AsyncAdvice>
+            });
+        } else {
+            sync_advices.push(quote! {
+                #construction as std::sync::Arc<dyn ::spring::aop::Advice>
+            });
+        }
+    }
+
+    quote! {
+        fn #factory_ident(
+            ctx: &::spring::Container,
+        ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+            let __spring_inner_any: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+                #typed_factory(ctx)?;
+            let __spring_inner: std::sync::Arc<#effective_path> =
+                match std::sync::Arc::downcast::<#effective_path>(__spring_inner_any.clone()) {
+                    Ok(__spring_typed) => __spring_typed,
+                    Err(_) => {
+                        return Err(::spring::SpringError::invalid_definition(
+                            "library typed factory produced an unexpected instance type",
+                        ));
+                    }
+                };
+            let __spring_inner_trait: std::sync::Arc<dyn #trait_path> = __spring_inner;
+            let __spring_advices: Vec<std::sync::Arc<dyn ::spring::aop::Advice>> =
+                vec![#(#sync_advices),*];
+            let __spring_chain = ::spring::aop::AdviceChain::new(__spring_advices);
+            let __spring_async_advices: Vec<std::sync::Arc<dyn ::spring::aop::AsyncAdvice>> =
+                vec![#(#async_advices),*];
+            let __spring_async_chain =
+                ::spring::aop::AsyncAdviceChain::new(__spring_async_advices);
+            let __spring_proxy = #proxy {
+                inner: __spring_inner_trait,
+                inner_any: __spring_inner_any,
+                chain: __spring_chain,
+                async_chain: __spring_async_chain,
+            };
+            Ok(std::sync::Arc::new(__spring_proxy))
+        }
+    }
+}
+
+/// Forwards destruction to the library's exported destroy passthrough via
+/// the erased inner handle.
+fn render_imported_destroy(bean: &ImportedBean, ident: &Ident) -> TokenStream {
+    let bean_name = &bean.name;
+    let destroy_fn = bean
+        .destroy_fn
+        .as_ref()
+        .expect("destroy hooks are only rendered when destroy_fn exists");
+    let proxy = format_ident!("{}AppProxy", bean.struct_name);
+    quote! {
+        fn #ident(instance: &::spring::BeanInstance) -> ::spring::SpringResult<()> {
+            let __spring_proxy = instance.downcast_ref::<#proxy>().ok_or_else(|| {
+                ::spring::SpringError::lifecycle(
+                    #bean_name,
+                    "destroy",
+                    "bean instance did not match the expected type",
+                )
+            })?;
+            #destroy_fn(&__spring_proxy.inner_any)
+        }
+    }
+}
+
+/// The replacement definition swapped in for an advised imported bean:
+/// scope/lazy/primary/dependencies/config_keys/condition come from the
+/// library metadata, storage and effective types point at the wrap proxy.
+fn render_imported_definition(
+    bean: &ImportedBean,
+    index: usize,
+    resolved: &ResolvedModel,
+    factory_ident: &Ident,
+    destroy_ident: Option<&Ident>,
+    definition_ident: &Ident,
+) -> TokenStream {
+    let name = &bean.name;
+    let type_name = &bean.struct_name;
+    let proxy = format_ident!("{}AppProxy", bean.struct_name);
+    let effective_type_name = format!("{}AppProxy", bean.struct_name);
+    let effective_type_name = LitStr::new(&effective_type_name, Span::call_site());
+    let role = imported_role_variant(&bean.role);
+    let scope = imported_scope_variant(&bean.scope);
+    let lazy = bean.lazy;
+    let primary = bean.primary;
+    let order = index as i32;
+
+    let dependencies: Vec<LitStr> = bean
+        .dependencies
+        .iter()
+        .map(|dependency| LitStr::new(dependency, Span::call_site()))
+        .collect();
+    let config_keys: Vec<LitStr> = bean
+        .config_keys
+        .iter()
+        .map(|key| LitStr::new(key, Span::call_site()))
+        .collect();
+    let aspect_names: BTreeSet<String> = bean
+        .proxy_advices
+        .iter()
+        .map(|advice_index| resolved.advices[*advice_index].aspect_bean.clone())
+        .collect();
+    let aspects: Vec<LitStr> = aspect_names
+        .iter()
+        .map(|name| LitStr::new(name, Span::call_site()))
+        .collect();
+
+    let mut steps = Vec::new();
+    if !dependencies.is_empty() {
+        steps.push(quote! {
+            let builder = builder.dependencies([#(#dependencies),*]);
+        });
+    }
+    if !config_keys.is_empty() {
+        steps.push(quote! {
+            let builder = builder.config_keys([#(#config_keys),*]);
+        });
+    }
+    if !aspects.is_empty() {
+        steps.push(quote! {
+            let builder = builder.aspects([#(#aspects),*]);
+        });
+    }
+    if let Some(ident) = destroy_ident {
+        steps.push(quote! {
+            let builder = builder.destroy(#ident);
+        });
+    }
+    if let Some(condition) = &bean.condition {
+        let condition = render_condition(condition);
+        steps.push(quote! {
+            let builder = builder.when_shared(#condition);
+        });
+    }
+    let source = bean.source_file.as_ref().map(|file| {
+        let line = bean.source_line.unwrap_or(0);
+        quote! { .source(#file, #line) }
+    });
+
+    quote! {
+        fn #definition_ident() -> ::spring::BeanDefinition {
+            let builder = ::spring::BeanDefinition::builder(#name)
+                .type_name(#type_name)
+                .effective_type_name(#effective_type_name)
+                .role(::spring::BeanRole::#role)
+                .scope(::spring::Scope::#scope)
+                .lazy(#lazy)
+                .primary(#primary)
+                .order(#order)
+                .type_id(std::any::TypeId::of::<#proxy>())
+                #source;
+            #(#steps)*
+            builder.factory(#factory_ident).build()
+        }
+    }
+}
+
+fn imported_role_variant(role: &str) -> TokenStream {
+    match role {
+        "service" => quote!(Service),
+        "repository" => quote!(Repository),
+        "controller" => quote!(Controller),
+        "configuration" => quote!(Configuration),
+        "aspect" => quote!(Aspect),
+        _ => quote!(Component),
+    }
+}
+
+fn imported_scope_variant(scope: &str) -> TokenStream {
+    match scope {
+        "prototype" => quote!(Prototype),
+        _ => quote!(Singleton),
+    }
+}
+
+/// Accessor for an advised imported bean: the library's typed accessor no
+/// longer matches the stored wrap proxy, so the app exports its own.
+fn render_imported_accessor(bean: &ImportedBean) -> TokenStream {
+    let function = format_ident!("get_{}", crate::ast::snake_case(&bean.name));
+    let bean_name = &bean.name;
+    let proxy = format_ident!("{}AppProxy", bean.struct_name);
+    let Some(trait_use) = bean.primary_trait() else {
+        return quote!();
+    };
+    let trait_path = &trait_use.path;
+    quote! {
+        pub fn #function(
+            ctx: &::spring::Container,
+        ) -> ::spring::SpringResult<std::sync::Arc<dyn #trait_path>> {
+            Ok(ctx.require::<#proxy>(#bean_name)?)
+        }
+    }
 }

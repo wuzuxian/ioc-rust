@@ -28,6 +28,13 @@ fn main() -> SpringResult<()> {
     let announcer = generated::get_greeting_announcer(&ctx)?;
     println!("{}", announcer.announce());
 
+    // The library bean is advised by the application aspect: the accessor
+    // hands out the app-side wrap proxy and the message comes back rewritten.
+    let repository = generated::get_in_memory_greeting_repository(&ctx)?;
+    println!("cross-crate message: {}", repository.find_message("M11")?);
+    let farewell = generated::get_in_memory_farewell_repository(&ctx)?;
+    println!("cross-crate farewell: {}", farewell.farewell("M11")?);
+
     let pipeline = generated::get_greeting_pipeline(&ctx)?;
     println!("pipeline order: {:?}", pipeline.order());
     println!("pipeline output: {}", pipeline.run("  hello pipeline  "));

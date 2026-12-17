@@ -262,8 +262,8 @@ fn main() -> SpringResult<()> {
 1. 运行 `cargo metadata --no-deps`，读取当前包的直接依赖；
 2. 对 path / workspace 依赖读取其 `Cargo.toml` 中的元数据路径；
 3. 对 registry 依赖在 `$CARGO_HOME/registry/src` 中查找已下载且带有 `beans.json` 的版本；
-4. 解析元数据，把导出的 Bean 加入统一的依赖解析候选集；
-5. 在应用生成的 `definitions()` 中调用 `::lib_alias::generated::definitions()` 合并库定义；
+4. 解析元数据（schema 2 携带 trait 方法签名、逐 Bean 定义构建器、typed factory 与条件描述），把导出的 Bean 加入统一的依赖解析候选集；
+5. 在应用生成的 `definitions()` 中合并库定义——未命中跨 crate 通知的库走 `::lib_alias::generated::definitions()` 全量导入；被应用 aspect 通知命中的库切换为逐 Bean 引入，命中的 Bean 换成应用生成的同名替换定义；
 6. 为应用 Bean 生成跨 crate 注入代码，例如：
 
    ```rust
@@ -287,12 +287,46 @@ cargo spring generate --metadata-output src/generated/beans.json
 - `--module` 要与实际挂载生成文件的模块名一致；默认 `generated`。
 - `--metadata-output` 修改库侧元数据路径时，记得同步更新 `package.metadata.spring.metadata`。
 
+### 跨 crate AOP（应用通知织入库 Bean）
+
+应用的 aspect 可以织入库导出的 Bean。实现是纯静态的双层链：库为每个 public 且可代理的 Bean 额外导出 typed factory（`__spring_typed_factory_N`，含 `#[pre_destroy]` 的还导出 destroy 直通）；应用生成器对被通知命中的导入 Bean 生成**同名替换定义**——factory 先调库 typed factory 构造原始 Bean（可能是库自己的代理，也可能是普通实例），再包一层应用侧的 `XxxAppProxy` 包装代理。链序确定：**应用通知（外层）→ proceed → 库通知（内层）→ 目标**。
+
+```rust
+// 应用侧：织入库导出的 GreetingRepository.find_message
+#[aspect(order = 20)]
+pub struct CrossCrateAspect;
+
+impl CrossCrateAspect {
+    #[before("GreetingRepository.find_message", order = 5)]
+    pub(crate) fn before(&self, join_point: &JoinPoint) { /* ... */ }
+
+    #[around("GreetingRepository.find_message")]
+    pub(crate) fn around_message(
+        &self,
+        pjp: &ProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        pjp.proceed()
+    }
+}
+```
+
+完整示例见 `examples/hello-spring`（`CrossCrateAspect` 织入 `greeting-lib` 的两个 Bean）。
+
+边界：
+
+- 需要库元数据为 schema 2（重新生成即可）；命中 schema 1 库报 `E0312`。
+- 库 Bean 必须恰好导出一个可代理 trait，多 trait 报 `E0313`；`#[conditional]` 条件会随 schema 2 导出并在替换定义里原样重建。
+- 被通知的导入 Bean 只能按 `Arc<dyn Trait>` 注入（与本地 AOP 一致，具体类型注入报 `E0227`）。
+- 被通知的导入 Bean 的库侧 typed accessor 不再匹配新存储类型，应用侧会生成自己的 `get_<bean>` 访问器（返回 `Arc<dyn Trait>`）。
+- 生成顺序：**先库后应用**；只改了库注解时两側都要重新生成。
+- 使用定位（评审结论）：**能力补齐，尽量少用**——优先库自带 aspect（库声明自己的通知）＞ 应用本地 trait 的 AOP ＞ 跨库 AOP。只有"无法改造库、又需要在应用侧统一追加日志/计量"的场景才考虑；每用一个都应在代码注释或文档中写明理由。
+
 ### 边界
 
 - 只有库中 `pub` 的 Bean 才能被应用注入；未公开 Bean 仍会随库定义注册，供库内部使用。
-- 应用侧的 AOP 切面不能织入库 Bean；代理应由库自己生成，应用只使用库导出的 trait 代理。
+- 应用侧的 AOP 切面可以织入库 Bean（见下方「跨 crate AOP」）；未被通知命中的库 Bean 仍由库自己的代理/原样实例供注入。
 - 目前自动发现针对**直接依赖**。如果库自身还导入了其他库，库的 `definitions()` 会包含其导入定义；此时应用不要再把同一个传递依赖作为直接导入，否则运行时会报重复 Bean 名。库名冲突也会在生成期以 `E0311` 报出。
-- 库的元数据是 schema 1；升级框架后应重新生成库产物。
+- 库元数据当前为 schema 2（携带 trait 方法签名与 typed factory）。应用通知命中 schema 1 库 Bean 时报 `E0312`——升级框架后请重新生成库产物；未命中的 schema 1 库继续可用。
 - registry 自动发现要求源码已下载到 cargo registry，且发布包中包含 `beans.json`；否则用 `--import` 显式指定。
 - optional / target-specific 依赖不会自动导入。
 
@@ -358,7 +392,7 @@ GreetingServiceImpl.greet          # 实现类型 + 方法
 execution(* GreetingService.*(..)) # Spring/AspectJ 风格
 ```
 
-多个 pointcut 可以用 `||` 连接。AOP 只对实现了**本地 trait** 的 Bean 生效；被通知的方法必须返回 `spring::SpringResult<T>`，以便通知错误可以向上传播。库导出 Bean 的跨 crate 织入未实现（设计已评审通过、待实施）；即便落地后也应**尽量少用**，优先库自带 aspect 或本地 AOP。
+多个 pointcut 可以用 `||` 连接。AOP 只对实现了**本地 trait** 的 Bean 生效；被通知的方法必须返回 `spring::SpringResult<T>`，以便通知错误可以向上传播。库导出 Bean 的跨 crate 织入已支持（见「跨 crate 库 Bean」章节的跨 crate AOP 小节），但定位是**能力补齐，尽量少用**——优先库自带 aspect 或本地 AOP。
 
 ```rust
 #[around("GreetingService.*")]
@@ -760,7 +794,7 @@ Rust 与 JVM 的运行时模型不同，以下限制是刻意保留的编译期�
 
 1. **AOP 基于 trait**
    - 应用侧的 AOP 只为应用本地 trait 生成代理；库 Bean 的代理由库自己生成，应用只消费库导出的 trait 代理。
-   - 跨 crate（库导出 Bean）的通知织入当前未实现：设计已评审通过（应用侧包装代理的静态双层链方案，见 `docs/improvement-plan.md` §4 P7-5），待实施。定位是**能力补齐、尽量少用**——优先库自带 aspect 或本地 AOP，只有"无法改造库、又需要在应用侧统一追加日志/计量"时才考虑跨库 AOP。
+   - 跨 crate（库导出 Bean）的通知织入已实现（应用侧包装代理 + 库 typed factory 的静态双层链，见 `docs/improvement-plan.md` §4 P7-5）。定位是**能力补齐、尽量少用**——优先库自带 aspect 或本地 AOP，只有"无法改造库、又需要在应用侧统一追加日志/计量"时才考虑跨库 AOP；每用一个都应在代码注释中写明理由。
    - 被通知的方法必须返回 `spring::SpringResult<T>`；非 `Result` 方法无法传播通知错误。
    - 通知参数以 `Debug` 文本记录到 `JoinPoint`；参数类型需要实现 `Debug`。
    - 不支持 `async fn`、泛型方法、`&mut self`、返回借用值的方法。

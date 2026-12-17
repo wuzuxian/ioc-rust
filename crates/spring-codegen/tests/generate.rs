@@ -649,13 +649,24 @@ fn metadata_marks_public_traits_and_definitions_path() {
     let outcome = outcome(&library);
     let metadata: serde_json::Value =
         serde_json::from_str(&outcome.metadata.expect("metadata")).unwrap();
-    assert_eq!(metadata["schema"], 1);
+    assert_eq!(metadata["schema"], 2);
     assert_eq!(metadata["definitions_path"], "generated::definitions");
+    assert_eq!(
+        metadata["definition_builders"][0],
+        "generated::__spring_definition_0"
+    );
     let bean = &metadata["beans"][0];
     assert_eq!(bean["name"], "libBean");
     assert_eq!(bean["public"], true);
     assert_eq!(bean["traits"][0]["name"], "LibTrait");
     assert_eq!(bean["traits"][0]["path"], "beans::LibTrait");
+    // Schema 2 carries trait signatures and typed factories for proxyable
+    // public beans so applications can weave advices around them.
+    let method = &bean["traits"][0]["methods"][0];
+    assert_eq!(method["name"], "value");
+    assert_eq!(method["spring_result"], false);
+    assert_eq!(method["is_async"], false);
+    assert_eq!(bean["typed_factory"], "generated::__spring_typed_factory_0");
 }
 
 #[test]
@@ -2556,6 +2567,510 @@ impl StoreAspect {
     // through untouched.
     assert!(
         code.contains("save(self.target.as_ref(),key.clone(),tag)"),
+        "{code}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Cross-crate AOP (schema 2): application advices weaving into library beans.
+// ---------------------------------------------------------------------------
+
+const CROSS_LIB_SOURCE: &str = r#"
+use spring::prelude::*;
+
+pub trait LibTrait: Send + Sync {
+    fn run(&self, input: &str) -> SpringResult<String>;
+}
+
+#[service(name = "libBean")]
+pub struct LibImpl {
+    #[value("lib.prefix", default = "lib")]
+    pub(crate) prefix: String,
+}
+
+impl LibTrait for LibImpl {
+    fn run(&self, input: &str) -> SpringResult<String> {
+        Ok(format!("{}::{input}", self.prefix))
+    }
+}
+"#;
+
+const CROSS_APP_ADVICE_SOURCE: &str = r#"
+use spring::prelude::*;
+
+#[service(name = "appConsumer")]
+pub struct AppConsumer {
+    #[inject]
+    pub(crate) lib: Arc<dyn LibTrait>,
+}
+
+#[aspect(order = 1)]
+pub struct UppercaseAspect;
+
+impl UppercaseAspect {
+    #[around("LibTrait.run")]
+    pub(crate) fn around(
+        &self,
+        pjp: &ProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        pjp.proceed()
+    }
+}
+"#;
+
+fn imported_outcome(
+    app: &tempfile::TempDir,
+    alias: &str,
+    metadata_path: &Path,
+) -> GenerationOutcome {
+    let mut options = GeneratorOptions::new(app.path());
+    options.imports = vec![spring_codegen::ImportSpec {
+        crate_alias: alias.to_string(),
+        metadata_path: metadata_path.to_path_buf(),
+    }];
+    generate(&options)
+}
+
+/// Rewrites freshly generated schema 2 metadata into its schema 1 shape.
+fn downgrade_to_schema1(metadata: &str) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(metadata).unwrap();
+    value["schema"] = serde_json::json!(1);
+    value.as_object_mut().unwrap().remove("definition_builders");
+    for bean in value["beans"].as_array_mut().unwrap() {
+        for trait_entry in bean["traits"].as_array_mut().unwrap() {
+            trait_entry.as_object_mut().unwrap().remove("methods");
+        }
+        bean.as_object_mut().unwrap().remove("typed_factory");
+        bean.as_object_mut().unwrap().remove("destroy_fn");
+    }
+    serde_json::to_string(&value).unwrap()
+}
+
+#[test]
+fn advised_imported_bean_generates_wrap_proxy_and_per_bean_assembly() {
+    let (_library, metadata_path) = library_metadata(CROSS_LIB_SOURCE);
+    let app = project(CROSS_APP_ADVICE_SOURCE);
+    let outcome = imported_outcome(&app, "lib_alias", &metadata_path);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+
+    // The app-side wrap proxy is generated and implements the library trait.
+    assert!(code.contains("pubstructLibImplAppProxy"), "{code}");
+    assert!(
+        code.contains("impl::lib_alias::beans::LibTraitforLibImplAppProxy"),
+        "{code}"
+    );
+    // The replacement factory constructs the original through the library
+    // typed factory and chains the app advices around it.
+    assert!(
+        code.contains("::lib_alias::generated::__spring_typed_factory_0(ctx)?"),
+        "{code}"
+    );
+    assert!(
+        code.contains("Arc::downcast::<::lib_alias::beans::LibImpl>("),
+        "{code}"
+    );
+    // Definitions switch to per-bean assembly: the advised bean gets the
+    // replacement definition, and the library aggregate import disappears.
+    assert!(
+        code.contains("definitions.push(__spring_imported_definition_lib_alias_lib_bean());"),
+        "{code}"
+    );
+    assert!(
+        !code.contains("definitions.extend(::lib_alias::generated::definitions())"),
+        "{code}"
+    );
+    // The advised bean is injected through the wrap proxy type, and the app
+    // exposes its own accessor since the library typed accessor no longer
+    // matches the stored type.
+    assert!(
+        code.contains("std::sync::Arc<LibImplAppProxy>=ctx.require(\"libBean\")?"),
+        "{code}"
+    );
+    assert!(code.contains("pubfnget_lib_bean("), "{code}");
+    // The app advice adapter joins the replacement factory's chain.
+    assert!(
+        code.contains("__SpringAdvice0_uppercase_aspect_around::new(ctx.require"),
+        "{code}"
+    );
+}
+
+#[test]
+fn unadvised_imports_keep_aggregate_definitions() {
+    let (_library, metadata_path) = library_metadata(CROSS_LIB_SOURCE);
+    let app = project(
+        r#"
+        use spring::prelude::*;
+
+        #[service(name = "appConsumer")]
+        pub struct AppConsumer {
+            #[inject]
+            pub(crate) lib: Arc<dyn LibTrait>,
+        }
+        "#,
+    );
+    let outcome = imported_outcome(&app, "lib_alias", &metadata_path);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+    assert!(
+        code.contains("definitions.extend(::lib_alias::generated::definitions());"),
+        "{code}"
+    );
+    assert!(!code.contains("AppProxy"), "{code}");
+    assert!(outcome.diagnostics.iter().all(|d| d.code != "W0200"));
+}
+
+#[test]
+fn schema1_library_rejects_advice_with_e0312() {
+    let (_library, metadata_path) = library_metadata(CROSS_LIB_SOURCE);
+    let schema1_path = metadata_path.with_file_name("beans.schema1.json");
+    fs::write(
+        &schema1_path,
+        downgrade_to_schema1(&fs::read_to_string(&metadata_path).unwrap()),
+    )
+    .unwrap();
+    let app = project(CROSS_APP_ADVICE_SOURCE);
+    let outcome = imported_outcome(&app, "lib_alias", &schema1_path);
+    assert_error(&outcome, "E0312");
+
+    // Without advice the same schema 1 library keeps working.
+    let plain_app = project(
+        r#"
+        use spring::prelude::*;
+
+        #[service(name = "appConsumer")]
+        pub struct AppConsumer {
+            #[inject]
+            pub(crate) lib: Arc<dyn LibTrait>,
+        }
+        "#,
+    );
+    let outcome = imported_outcome(&plain_app, "lib_alias", &schema1_path);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+}
+
+#[test]
+fn imported_only_matches_do_not_warn_w0200() {
+    let (_library, metadata_path) = library_metadata(CROSS_LIB_SOURCE);
+    let app = project(CROSS_APP_ADVICE_SOURCE);
+    let outcome = imported_outcome(&app, "lib_alias", &metadata_path);
+    assert!(
+        outcome
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != "W0200"),
+        "{:#?}",
+        outcome.diagnostics
+    );
+}
+
+#[test]
+fn async_advice_pairs_with_async_imported_trait() {
+    let (_library, metadata_path) = library_metadata(
+        r#"
+        use spring::prelude::*;
+
+        #[::spring::async_trait]
+        pub trait AsyncLibTrait: Send + Sync {
+            async fn load(&self, id: i64) -> SpringResult<String>;
+        }
+
+        #[service(name = "libBean")]
+        pub struct LibImpl;
+
+        #[::spring::async_trait]
+        impl AsyncLibTrait for LibImpl {
+            async fn load(&self, id: i64) -> SpringResult<String> {
+                Ok(format!("lib-{id}"))
+            }
+        }
+        "#,
+    );
+    let app = project(
+        r#"
+        use spring::prelude::*;
+
+        #[service(name = "appConsumer")]
+        pub struct AppConsumer {
+            #[inject]
+            pub(crate) lib: Arc<dyn AsyncLibTrait>,
+        }
+
+        #[aspect(order = 1)]
+        pub struct TimingAspect;
+
+        impl TimingAspect {
+            #[around("AsyncLibTrait.load")]
+            pub(crate) async fn around(
+                &self,
+                pjp: &AsyncProceedingJoinPoint<'_>,
+            ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+                pjp.proceed_async().await
+            }
+        }
+        "#,
+    );
+    let outcome = imported_outcome(&app, "lib_alias", &metadata_path);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+    // Synthetic parameter names keep the reconstructed signature valid
+    // under `#[async_trait]`; the async method rides the async chain.
+    assert!(
+        code.contains("asyncfnload(&self,__spring_arg_0:i64)"),
+        "{code}"
+    );
+    assert!(
+        code.contains("self.async_chain.invoke(&__spring_join_point,&__spring_next).await"),
+        "{code}"
+    );
+}
+
+#[test]
+fn mismatched_async_pairing_on_imported_bean_is_e0034() {
+    let (_library, metadata_path) = library_metadata(CROSS_LIB_SOURCE);
+    // Sync library method paired with an async advice.
+    let app = project(
+        r#"
+        use spring::prelude::*;
+
+        #[aspect(order = 1)]
+        pub struct WrongAspect;
+
+        impl WrongAspect {
+            #[around("LibTrait.run")]
+            pub(crate) async fn around(
+                &self,
+                pjp: &AsyncProceedingJoinPoint<'_>,
+            ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+                pjp.proceed_async().await
+            }
+        }
+        "#,
+    );
+    let outcome = imported_outcome(&app, "lib_alias", &metadata_path);
+    assert_error(&outcome, "E0034");
+}
+
+#[test]
+fn non_spring_result_imported_method_rejected_with_e0201() {
+    let (_library, metadata_path) = library_metadata(CROSS_LIB_SOURCE);
+    let app = project(
+        r#"
+        use spring::prelude::*;
+
+        #[aspect(order = 1)]
+        pub struct UppercaseAspect;
+
+        impl UppercaseAspect {
+            #[around("LibTrait.run")]
+            pub(crate) fn around(
+                &self,
+                pjp: &ProceedingJoinPoint<'_>,
+            ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+                pjp.proceed()
+            }
+        }
+        "#,
+    );
+    // `LibTrait::run` in CROSS_LIB_SOURCE returns SpringResult; strip the
+    // signature down to a plain `String` by regenerating library metadata
+    // with a non-SpringResult trait method.
+    let (_plain_library, plain_metadata_path) = library_metadata(
+        r#"
+        use spring::prelude::*;
+
+        pub trait LibTrait: Send + Sync {
+            fn run(&self, input: &str) -> String;
+        }
+
+        #[service(name = "libBean")]
+        pub struct LibImpl;
+
+        impl LibTrait for LibImpl {
+            fn run(&self, input: &str) -> String { input.to_string() }
+        }
+        "#,
+    );
+    let _ = metadata_path;
+    let outcome = imported_outcome(&app, "lib_alias", &plain_metadata_path);
+    assert_error(&outcome, "E0201");
+}
+
+#[test]
+fn multi_trait_imported_bean_rejected_with_e0313() {
+    let (_library, metadata_path) = library_metadata(
+        r#"
+        use spring::prelude::*;
+
+        pub trait LibTrait: Send + Sync {
+            fn run(&self, input: &str) -> SpringResult<String>;
+        }
+
+        pub trait SecondTrait: Send + Sync {
+            fn measure(&self) -> SpringResult<u64>;
+        }
+
+        #[service(name = "libBean")]
+        pub struct LibImpl;
+
+        impl LibTrait for LibImpl {
+            fn run(&self, input: &str) -> SpringResult<String> { Ok(input.to_string()) }
+        }
+
+        impl SecondTrait for LibImpl {
+            fn measure(&self) -> SpringResult<u64> { Ok(1) }
+        }
+        "#,
+    );
+    let app = project(CROSS_APP_ADVICE_SOURCE);
+    let outcome = imported_outcome(&app, "lib_alias", &metadata_path);
+    assert_error(&outcome, "E0313");
+}
+
+#[test]
+fn conditional_imported_bean_rebuilds_condition_in_replacement() {
+    let (_library, metadata_path) = library_metadata(
+        r#"
+        use spring::prelude::*;
+
+        pub trait LibTrait: Send + Sync {
+            fn run(&self, input: &str) -> SpringResult<String>;
+        }
+
+        #[service(name = "libBean")]
+        #[conditional(property = "enable.libFeature", value = "yes")]
+        pub struct LibImpl;
+
+        impl LibTrait for LibImpl {
+            fn run(&self, input: &str) -> SpringResult<String> { Ok(input.to_string()) }
+        }
+        "#,
+    );
+    // The library metadata carries the condition descriptor.
+    let metadata: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&metadata_path).unwrap()).unwrap();
+    assert_eq!(metadata["beans"][0]["condition"]["kind"], "property");
+    assert_eq!(
+        metadata["beans"][0]["condition"]["key"],
+        "enable.libFeature"
+    );
+    assert_eq!(metadata["beans"][0]["condition"]["value"], "yes");
+
+    let app = project(CROSS_APP_ADVICE_SOURCE);
+    let outcome = imported_outcome(&app, "lib_alias", &metadata_path);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+    // The replacement definition rebuilds the same condition.
+    assert!(
+        code.contains("on_property(\"enable.libFeature\").having_value(\"yes\")"),
+        "{code}"
+    );
+}
+
+#[test]
+fn advised_imported_bean_rejects_concrete_injection() {
+    let (_library, metadata_path) = library_metadata(CROSS_LIB_SOURCE);
+    let app = project(
+        r#"
+        use spring::prelude::*;
+
+        #[service(name = "appConsumer")]
+        pub struct AppConsumer {
+            #[inject]
+            pub(crate) lib: Arc<LibImpl>,
+        }
+
+        #[aspect(order = 1)]
+        pub struct UppercaseAspect;
+
+        impl UppercaseAspect {
+            #[around("LibTrait.run")]
+            pub(crate) fn around(
+                &self,
+                pjp: &ProceedingJoinPoint<'_>,
+            ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+                pjp.proceed()
+            }
+        }
+        "#,
+    );
+    let outcome = imported_outcome(&app, "lib_alias", &metadata_path);
+    assert_error(&outcome, "E0227");
+}
+
+#[test]
+fn destroy_fn_is_forwarded_for_advised_imported_bean() {
+    let (_library, metadata_path) = library_metadata(
+        r#"
+        use spring::prelude::*;
+
+        pub trait LibTrait: Send + Sync {
+            fn run(&self, input: &str) -> SpringResult<String>;
+        }
+
+        #[service(name = "libBean")]
+        pub struct LibImpl;
+
+        impl LibTrait for LibImpl {
+            fn run(&self, input: &str) -> SpringResult<String> { Ok(input.to_string()) }
+        }
+
+        impl LibImpl {
+            #[pre_destroy]
+            pub(crate) fn shutdown(&self) -> SpringResult<()> { Ok(()) }
+        }
+        "#,
+    );
+    // The library exports a destroy passthrough alongside the typed factory.
+    let metadata: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&metadata_path).unwrap()).unwrap();
+    assert_eq!(
+        metadata["beans"][0]["destroy_fn"],
+        "generated::__spring_typed_destroy_0"
+    );
+
+    let app = project(CROSS_APP_ADVICE_SOURCE);
+    let outcome = imported_outcome(&app, "lib_alias", &metadata_path);
+    assert!(
+        !outcome.has_errors(),
+        "unexpected errors: {:#?}",
+        outcome.diagnostics
+    );
+    let code = compact(&outcome.code.expect("code should be generated"));
+    // The replacement definition forwards destruction through the wrap
+    // proxy's erased inner handle.
+    assert!(
+        code.contains("__spring_imported_destroy_lib_alias_lib_bean"),
+        "{code}"
+    );
+    assert!(
+        code.contains(
+            "::lib_alias::generated::__spring_typed_destroy_0(&__spring_proxy.inner_any)"
+        ),
+        "{code}"
+    );
+    assert!(
+        code.contains("builder.destroy(__spring_imported_destroy_lib_alias_lib_bean)"),
         "{code}"
     );
 }

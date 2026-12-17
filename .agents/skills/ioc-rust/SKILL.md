@@ -123,7 +123,7 @@ impl InfraConfig {
 ## AOP
 
 - `#[aspect(order = N)]` + `#[before|after_returning|after_throwing|after|around("Pointcut")]`。
-- 只对实现了**本地 trait** 的 Bean 生效；被通知的方法必须返回 `SpringResult<T>`；方法不能泛型、`&mut self` 或返回借用值。
+- 只对实现了**本地 trait** 的 Bean 生效（库导出 Bean 可由应用侧 aspect 跨 crate 织入，见「已知限制」与 README「跨 crate AOP」）；被通知的方法必须返回 `SpringResult<T>`；方法不能泛型、`&mut self` 或返回借用值。
 - 通知可以是同步 `fn`，也可以是 `async fn`：同步方法走同步通知链，异步方法走异步通知链；两者的异步性必须一致（生成期校验 `E0034`）。异步 `#[around]` 收 `&AsyncProceedingJoinPoint<'_>`，用 `pjp.proceed_async().await`。
 - 被代理的 trait 若含 `async fn`，必须标注 `#[async_trait]`（原生 RPITIT 不是 dyn-safe；`?Send` 不支持）。代理 impl 自动挂 `#[::spring::async_trait]`。
 - pointcut：`*`、`GreetingService.greet`、`beanName.*`、`Impl.greet`、`execution(* GreetingService.*(..))`，可用 `||` 连接。
@@ -139,6 +139,8 @@ impl InfraConfig {
 | `E0221` / `E0222` | 找不到实现该 trait / 该类型的 Bean |
 | `E0228` | 多个候选无法抉择：加 `#[primary]` 或 `#[inject(bean = "x")]` |
 | `E0034` | 通知与被通知方法的异步性不一致（同步/异步通知链不桥接；把通知改成 `async fn` 或目标改同步） |
+| `E0312` | 应用通知命中 schema 1 库 Bean（库元数据无 trait 方法签名）；重新生成库产物即可 |
+| `E0313` | 应用通知命中导出多个可代理 trait 的库 Bean（暂不支持） |
 | `E0230` | 生成期检测到循环依赖（构造期真环；`Lazy<T>` 边可解全 lazy 环） |
 | `E0250` / `E0251` / `E0252` | 集合注入的条目/通配符/限定符错误 |
 | `W0202` | 同一名字从两条路径 `use` 导入；生成签名用首个扫描到的导入，显式写全路径可覆盖 |
@@ -181,7 +183,7 @@ cargo spring generate --manifest-path examples/hello-spring/Cargo.toml --report 
 ## 已知限制
 
 - 循环依赖：构造期真环生成期报 `E0230`；`Lazy<T>` 注入边不进创建图，全 lazy 环由 refresh 末尾的填充步骤解开。
-- AOP 对本地 trait 生效，同步与 `#[async_trait]` 异步方法都支持（通知与方法异步性需一致，`E0034`）；`#[bean]` 产出的 Bean 不参与代理。跨 crate（库导出 Bean）织入未实现，设计已评审（方案 A，见 improvement-plan §4 P7-5）——定位能力补齐，尽量少用，优先库自带 aspect 或本地 AOP。
+- AOP 对本地 trait 生效，同步与 `#[async_trait]` 异步方法都支持（通知与方法异步性需一致，`E0034`）；`#[bean]` 产出的 Bean 不参与代理。跨 crate（库导出 Bean）织入已实现（schema 2 + 应用侧 `XxxAppProxy` 包装代理，链序：应用通知 → 库通知 → 目标；`E0312` schema 1 库、`E0313` 多 trait 库为边界诊断）——定位能力补齐，尽量少用，优先库自带 aspect 或本地 AOP；被通知的导入 Bean 只能按 trait 注入，其库侧 typed accessor 由应用侧同名访问器接管。
 - 异步：所有 async 逻辑跑在同一个共享 runtime 上；`#[bean]` 方法返回 trait object 仍不允许（`E0411`），async Server/Runner 需以 stereotype 结构体实现；`AsyncMiddleware`（异步中间件链）暂缺，同步中间件包 async handler 时走 `spawn_blocking` 桥。
 - 条件没有 `expr:` 表达式引擎，用 `#[conditional]` 内置条件或 `FnCondition`。
 - YAML 配置需 `spring` 的 `yaml` feature（默认关）；日志可接 `tracing`（`tracing` feature 门控，EventBus 事件镜像并透传 wiring 字段）；装配决策已进运行时（`/api/wiring`、`BeanEvent.owner/candidates/selected`）。

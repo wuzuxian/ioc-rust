@@ -21,7 +21,16 @@
 | **M8**（P5-1 ~ P5-3，关闭 P3-2） | ✅ 已完成 | 结构化事件字段 + `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动（见下方 M8 落地结果）。P2 / P3 章节全部关闭 |
 | **M9**（P6 异步 AOP） | ✅ 已完成 | 异步通知链（`AsyncAdviceChain` / `AsyncProceedingJoinPoint`）、`#[async_trait]` trait 代理、异步性配对静态校验（`E0034`）、签名 `use` 导入限定（见下方 M9 落地结果） |
 | **M10**（P7 工程与生态收尾） | ✅ 已完成 | 分支地图收敛（master 唯一主干）、Dashboard wiring 视图、`AdviceInfo.is_async`、代理编译级集成测试（修复非 `Copy` 参数代理编译缺陷）、跨 crate AOP 设计文档（§4 P7-5，已评审通过方案 A）、`serde_yaml_ng` 迁移、`W0202` use 冲突警告；CI 按计划暂缓（见下方 M10 落地结果） |
-| **M11**（P7-5 跨 crate AOP，三个切片全做） | 🚧 进行中 | 按下方 P7-5 设计与「实施落地修正」实施：schema 2 元数据（trait 方法签名 / `definition_builders` / `typed_factory` / `destroy_fn` / 条件透传）、应用侧包装代理（双层链）、E0312 / E0313 边界诊断、示例与 README 更新 |
+| **M11**（P7-5 跨 crate AOP，三个切片全做） | ✅ 已完成 | schema 2 元数据、应用侧包装代理（静态双层链）、typed factory / destroy 直通导出、条件透传、E0312 / E0313 边界诊断、跨 crate 编译级 fixture、hello-spring + greeting-lib 端到端示例（见下方 M11 落地结果） |
+
+M11 的落地结果（供后续对照）：
+
+- **schema 2 元数据**（`metadata.rs`）：顶层 `"schema": 2` + `definition_builders`（逐 Bean 定义构建器路径，与 `beans[]` 按下标对齐）；可代理 public trait 的条目携带 `methods`（`name` / `params` / `result` 完整返回类型 / `result_inner` SpringResult 内型 / `spring_result` / `is_async`，参数类型经 `crate::` 归一）；public 可代理 Bean 新增 `typed_factory`、带 `#[pre_destroy]` 者再带 `destroy_fn`、条件注解序列化为 `condition` 描述树。`imports.rs` 接受 schema 1/2（E0304 文案更新），`ImportedBean` 补齐 role/scope/lazy/dependencies/config_keys/source/condition/definition_builder/typed_factory/destroy_fn/has_signatures 与 advised 状态，schema 2 强制逐 Bean builder（缺失报 E0310）。
+- **跨 crate 匹配**（`resolve.rs`）：`plan_aop` 增加导入 Bean 遍历——pointcut 匹配复用 `pointcut::matches`（bean/struct/trait/方法维度），配对校验复用 E0201/E0202/E0034；schema 1 库走名字粒度预判（bean/struct/trait 名 + 方法后缀）报 **E0312**；命中多可代理 trait 报 **E0313**（均按 (advice, bean) 去重）；W0200 改为本地与导入均未命中才告警；命中后 aspect Bean 名并入导入 Bean 依赖。`build_targets` 把被通知导入 Bean 的注入候选改指应用 `XxxAppProxy`（`proxied` 语义自动获得 E0226/E0227 trait-only 注入校验）；`validate_accessor_names` 纳入应用侧访问器与 `XxxAppProxy` 命名冲突。
+- **生成**（`emit.rs`）：库侧 `__spring_definition_N` pub 化；public 可代理 Bean 导出 `pub fn __spring_typed_factory_N`（与私有 factory 同体）与 `pub fn __spring_typed_destroy_N`（downcast 后调用销毁，async 走 `block_on` 桥接）。应用侧生成 `XxxAppProxy { inner: Arc<dyn Trait>, inner_any, chain, async_chain }`——trait impl 由元数据重建签名（合成参数名，`#[::spring::async_trait]` 规则同本地），被通知方法复用双链模板（目标调用经 `self.inner` trait 派发 → 外层应用通知 → 内层库通知 → 目标），直通方法 UFCS 转发；替换 factory 经 typed factory 构造 + `Arc::downcast`（`effective_path` 还原）+ 协变 `Arc<dyn Trait>`；替换定义按库元数据重建 scope/lazy/primary/role/config_keys/condition（`render_condition` 复用）/依赖（库依赖 ∪ aspect）与 destroy 转发（`destroy_fn(&proxy.inner_any)`）；`definitions()` 仅对命中库切换逐 Bean 组装，未命中库保持 extend（生成代码零 diff）；为被通知导入 Bean 生成应用侧 `get_<bean>` 访问器。
+- **测试**：generate.rs 新增 10 项（wrap proxy 与逐 Bean 组装、未命中零 diff、E0312 与 schema 1 不命中不受影响、仅导入命中无 W0200、异步配对 + E0034、E0201、E0313、条件重建、E0227、destroy 转发），schema 断言更新为 2；compile_proxy.rs 新增跨 crate fixture（双 crate 临时 workspace：库含库本地 aspect + `#[pre_destroy]`，应用同步 before/around 织入，先库后应用生成后 `cargo check --offline`）。
+- **示例**：`greeting-lib` 新增 `find_message`（SpringResult，可被织入）与条件导出的 `InMemoryFarewellRepository`；`hello-spring` 新增 `CrossCrateAspect`（before 计数 + around 大写改写 + 条件 Bean 通知）与 `CrossCrateCheck` runner 断言，实际运行验证：外层应用通知改写返回值（`WELCOME, M11! …`）、before 命中、条件库 Bean 被织入应答、容器日志显示 `registered … as InMemoryFarewellRepositoryAppProxy` 与逆序销毁；web-demo 重新生成（schema 2 增量字段）。
+- 验证：`cargo test --workspace`、`cargo fmt`、`cargo clippy --workspace --all-targets` 全绿；三个示例重新生成并编译通过。
 
 M10 的落地结果（供后续对照）：
 
@@ -666,7 +675,7 @@ M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为
 - 方案：新增集成测试（如 `crates/spring-codegen/tests/compile_proxy.rs` 或独立 fixture crate）：用 `project()` 写入一组覆盖面固定的源码（同步 around、异步 around、E0034 拒绝、`#[bean]`、`Lazy<T>`、集合注入），运行 `cargo spring generate` 后对该 fixture 执行 `cargo check`（fixture 复用 workspace 的 `spring` path 依赖），断言编译成功；错误类 fixture 断言 `cargo spring check` 的诊断码。作为普通 `#[test]` 运行（依赖本机 toolchain，与现有 `cargo spring` CLI 测试同一前提）。
 - 验收：CI/本地一条命令覆盖"生成 → 可编译"；异步代理签名限定（`Duration` 类外部类型）有回归用例；测试耗时控制在可接受范围（单 fixture、`cargo check` 增量）。
 
-#### P7-5 AOP 跨 crate 代理（L，设计文档已评审：采用方案 A，待排期实施）
+#### P7-5 AOP 跨 crate 代理（L，✅ 已随 M11 完成）
 
 - 现状：AOP 只匹配**本地 trait**；应用 aspect 无法织入库导出的 Bean（库必须自己生成代理），README 已声明该取舍。随着 greeting-lib 这类库场景增多，"应用侧统一追加日志/计量"成为真实需求。本节是 M10 产出的设计文档，**2026-12-17 评审通过：采用方案 A**；实施排期待后续里程碑。
 
@@ -815,7 +824,7 @@ M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为
 |---|---|---|
 | `E00xx` | `ast.rs` 扫描与注解校验 | E0001–E0034 |
 | `E02xx` | `resolve.rs` 依赖解析 / 装配 / 循环 / 访问器 | E0200–E0207、E0210–E0214、E0220–E0229、E0230、E0240–E0241 |
-| `E03xx` | `imports.rs` 跨 crate 元数据导入，及 E0311 库名冲突 | E0300–E0311 |
+| `E03xx` | `imports.rs` 跨 crate 元数据导入，及 E0311 库名冲突、E0312/E0313 跨 crate AOP 边界 | E0300–E0313 |
 | `W00xx` / `W02xx` | 告警，分别归属 `ast.rs` / `resolve.rs` | W0000–W0006、W0200–W0211 |
 
 新增建议：生命周期与启停用 **`E04xx`**（`E0401` 销毁签名错误、`E0402` runner 签名错误、`E0403` server 签名错误）；启动期条件不满足用 **`E05xx`**。被替换的旧码（如 E0005、E0034）复用原编号，避免用户按码搜索时失效。

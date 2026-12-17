@@ -18,12 +18,53 @@
       "struct_name": "InMemoryUserRepo",
       "traits": [
         {
+          "methods": [
+            {
+              "is_async": false,
+              "name": "find",
+              "params": [
+                "i64"
+              ],
+              "result": ":: spring :: SpringResult < beans :: User >",
+              "result_inner": "beans :: User",
+              "spring_result": true
+            },
+            {
+              "is_async": false,
+              "name": "all",
+              "params": [],
+              "result": ":: spring :: SpringResult < Vec < beans :: User > >",
+              "result_inner": "Vec < beans :: User >",
+              "spring_result": true
+            },
+            {
+              "is_async": false,
+              "name": "create",
+              "params": [
+                "beans :: User"
+              ],
+              "result": ":: spring :: SpringResult < beans :: User >",
+              "result_inner": "beans :: User",
+              "spring_result": true
+            },
+            {
+              "is_async": false,
+              "name": "search",
+              "params": [
+                "& str"
+              ],
+              "result": ":: spring :: SpringResult < Vec < beans :: User > >",
+              "result_inner": "Vec < beans :: User >",
+              "spring_result": true
+            }
+          ],
           "name": "UserRepo",
           "path": "beans::UserRepo",
           "proxy_supported": true
         }
       ],
-      "type_path": "beans::InMemoryUserRepo"
+      "type_path": "beans::InMemoryUserRepo",
+      "typed_factory": "generated::__spring_typed_factory_0"
     },
     {
       "accessor": "generated::get_slow_async_user_repo",
@@ -43,12 +84,26 @@
       "struct_name": "SlowAsyncUserRepo",
       "traits": [
         {
+          "methods": [
+            {
+              "is_async": true,
+              "name": "find_delayed",
+              "params": [
+                "i64",
+                ":: std :: time :: Duration"
+              ],
+              "result": ":: spring :: SpringResult < beans :: User >",
+              "result_inner": "beans :: User",
+              "spring_result": true
+            }
+          ],
           "name": "AsyncUserRepo",
           "path": "beans::AsyncUserRepo",
           "proxy_supported": true
         }
       ],
-      "type_path": "beans::SlowAsyncUserRepo"
+      "type_path": "beans::SlowAsyncUserRepo",
+      "typed_factory": "generated::__spring_typed_factory_1"
     },
     {
       "accessor": "generated::get_async_timing_aspect",
@@ -233,6 +288,24 @@
     },
     {
       "accessor": "generated::get_http_server",
+      "condition": {
+        "children": [
+          {
+            "child": {
+              "key": "spring.http.server.enabled",
+              "kind": "property",
+              "value": null
+            },
+            "kind": "not"
+          },
+          {
+            "key": "spring.http.server.enabled",
+            "kind": "property",
+            "value": "true"
+          }
+        ],
+        "kind": "any"
+      },
       "config_keys": [],
       "dependencies": [
         "webRoutes",
@@ -319,9 +392,24 @@
       "type_path": "spring_web::RouteTable"
     }
   ],
+  "definition_builders": [
+    "generated::__spring_definition_0",
+    "generated::__spring_definition_1",
+    "generated::__spring_definition_2",
+    "generated::__spring_definition_3",
+    "generated::__spring_definition_4",
+    "generated::__spring_definition_5",
+    "generated::__spring_definition_6",
+    "generated::__spring_definition_7",
+    "generated::__spring_definition_8",
+    "generated::__spring_definition_9",
+    "generated::__spring_definition_10",
+    "generated::__spring_definition_11",
+    "generated::__spring_definition_12"
+  ],
   "definitions_path": "generated::definitions",
   "generator": "cargo-spring",
   "module": "generated",
   "package": "web-demo",
-  "schema": 1
+  "schema": 2
 }

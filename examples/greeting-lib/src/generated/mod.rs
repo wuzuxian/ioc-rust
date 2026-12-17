@@ -13,6 +13,22 @@
 fn __spring_factory_0(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::farewell::InMemoryFarewellRepository;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+pub fn __spring_typed_factory_0(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::farewell::InMemoryFarewellRepository;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_1(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::repository::InMemoryGreetingRepository {
         name: ctx
             .config()
@@ -22,7 +38,35 @@ fn __spring_factory_0(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_definition_0() -> ::spring::BeanDefinition {
+pub fn __spring_typed_factory_1(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::repository::InMemoryGreetingRepository {
+        name: ctx
+            .config()
+            .get_or_json::<String>("greeting.name", "\"Rustacean\"")?,
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+pub fn __spring_definition_0() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("inMemoryFarewellRepository")
+        .type_name("InMemoryFarewellRepository")
+        .effective_type_name("InMemoryFarewellRepository")
+        .role(::spring::BeanRole::Repository)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(0i32)
+        .type_id(std::any::TypeId::of::<
+            crate::farewell::InMemoryFarewellRepository,
+        >())
+        .source("src/farewell.rs", 12u32);
+    let builder = builder.when_shared(::spring::when(::spring::on_property("greeting.farewell")));
+    builder.factory(__spring_factory_0).build()
+}
+pub fn __spring_definition_1() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("inMemoryGreetingRepository")
         .type_name("InMemoryGreetingRepository")
         .effective_type_name("InMemoryGreetingRepository")
@@ -30,19 +74,25 @@ fn __spring_definition_0() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(0i32)
+        .order(1i32)
         .type_id(std::any::TypeId::of::<
             crate::repository::InMemoryGreetingRepository,
         >())
-        .source("src/repository.rs", 8u32);
+        .source("src/repository.rs", 12u32);
     let builder = builder.config_keys(["greeting.name"]);
-    builder.factory(__spring_factory_0).build()
+    builder.factory(__spring_factory_1).build()
 }
 #[doc = r" Generated bean definitions. Register with `SpringApplication`."]
 pub fn definitions() -> Vec<::spring::BeanDefinition> {
-    let mut definitions = Vec::with_capacity(1usize);
+    let mut definitions = Vec::with_capacity(2usize);
     definitions.push(__spring_definition_0());
+    definitions.push(__spring_definition_1());
     definitions
+}
+pub fn get_in_memory_farewell_repository(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::farewell::InMemoryFarewellRepository>> {
+    ctx.require::<crate::farewell::InMemoryFarewellRepository>("inMemoryFarewellRepository")
 }
 pub fn get_in_memory_greeting_repository(
     ctx: &::spring::Container,

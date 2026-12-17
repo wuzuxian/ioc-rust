@@ -90,6 +90,126 @@ impl ::spring::aop::Advice for __SpringAdvice1_logging_aspect_around_greet {
         self.aspect.around_greet(&__spring_pjp)
     }
 }
+struct __SpringAdvice2_cross_crate_aspect_before {
+    aspect: std::sync::Arc<crate::beans::CrossCrateAspect>,
+    pointcut: &'static str,
+    order: i32,
+}
+impl __SpringAdvice2_cross_crate_aspect_before {
+    fn new(
+        aspect: std::sync::Arc<crate::beans::CrossCrateAspect>,
+        pointcut: &'static str,
+        order: i32,
+    ) -> Self {
+        Self {
+            aspect,
+            pointcut,
+            order,
+        }
+    }
+}
+impl ::spring::aop::Advice for __SpringAdvice2_cross_crate_aspect_before {
+    fn name(&self) -> &str {
+        "CrossCrateAspect::before"
+    }
+    fn kind(&self) -> ::spring::aop::AdviceKind {
+        ::spring::aop::AdviceKind::Before
+    }
+    fn pointcut(&self) -> &str {
+        self.pointcut
+    }
+    fn order(&self) -> i32 {
+        self.order
+    }
+    fn invoke(
+        &self,
+        join_point: &::spring::aop::JoinPoint,
+        next: &::spring::aop::ProceedFn<'_>,
+    ) -> ::spring::SpringResult<::spring::aop::BoxedValue> {
+        self.aspect.before(join_point);
+        next()
+    }
+}
+struct __SpringAdvice3_cross_crate_aspect_around_message {
+    aspect: std::sync::Arc<crate::beans::CrossCrateAspect>,
+    pointcut: &'static str,
+    order: i32,
+}
+impl __SpringAdvice3_cross_crate_aspect_around_message {
+    fn new(
+        aspect: std::sync::Arc<crate::beans::CrossCrateAspect>,
+        pointcut: &'static str,
+        order: i32,
+    ) -> Self {
+        Self {
+            aspect,
+            pointcut,
+            order,
+        }
+    }
+}
+impl ::spring::aop::Advice for __SpringAdvice3_cross_crate_aspect_around_message {
+    fn name(&self) -> &str {
+        "CrossCrateAspect::around_message"
+    }
+    fn kind(&self) -> ::spring::aop::AdviceKind {
+        ::spring::aop::AdviceKind::Around
+    }
+    fn pointcut(&self) -> &str {
+        self.pointcut
+    }
+    fn order(&self) -> i32 {
+        self.order
+    }
+    fn invoke(
+        &self,
+        join_point: &::spring::aop::JoinPoint,
+        next: &::spring::aop::ProceedFn<'_>,
+    ) -> ::spring::SpringResult<::spring::aop::BoxedValue> {
+        let __spring_pjp = ::spring::aop::ProceedingJoinPoint::new(join_point, next);
+        self.aspect.around_message(&__spring_pjp)
+    }
+}
+struct __SpringAdvice4_cross_crate_aspect_around_farewell {
+    aspect: std::sync::Arc<crate::beans::CrossCrateAspect>,
+    pointcut: &'static str,
+    order: i32,
+}
+impl __SpringAdvice4_cross_crate_aspect_around_farewell {
+    fn new(
+        aspect: std::sync::Arc<crate::beans::CrossCrateAspect>,
+        pointcut: &'static str,
+        order: i32,
+    ) -> Self {
+        Self {
+            aspect,
+            pointcut,
+            order,
+        }
+    }
+}
+impl ::spring::aop::Advice for __SpringAdvice4_cross_crate_aspect_around_farewell {
+    fn name(&self) -> &str {
+        "CrossCrateAspect::around_farewell"
+    }
+    fn kind(&self) -> ::spring::aop::AdviceKind {
+        ::spring::aop::AdviceKind::Around
+    }
+    fn pointcut(&self) -> &str {
+        self.pointcut
+    }
+    fn order(&self) -> i32 {
+        self.order
+    }
+    fn invoke(
+        &self,
+        join_point: &::spring::aop::JoinPoint,
+        next: &::spring::aop::ProceedFn<'_>,
+    ) -> ::spring::SpringResult<::spring::aop::BoxedValue> {
+        let __spring_pjp = ::spring::aop::ProceedingJoinPoint::new(join_point, next);
+        self.aspect.around_farewell(&__spring_pjp)
+    }
+}
 pub struct GreetingServiceImplProxy {
     target: std::sync::Arc<crate::beans::GreetingServiceImpl>,
     chain: ::spring::aop::AdviceChain,
@@ -132,14 +252,249 @@ impl GreetingServiceImplProxy {
         Ok(())
     }
 }
+pub struct InMemoryFarewellRepositoryAppProxy {
+    inner: std::sync::Arc<dyn ::greeting_lib::farewell::FarewellRepository>,
+    inner_any: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    chain: ::spring::aop::AdviceChain,
+    async_chain: ::spring::aop::AsyncAdviceChain,
+}
+impl ::greeting_lib::farewell::FarewellRepository for InMemoryFarewellRepositoryAppProxy {
+    fn farewell(&self, __spring_arg_0: &str) -> ::spring::SpringResult<String> {
+        let __spring_join_point = ::spring::aop::JoinPoint::new(
+            "inMemoryFarewellRepository",
+            "InMemoryFarewellRepository",
+            Some("FarewellRepository"),
+            "farewell",
+            vec![format!("{:?}", __spring_arg_0)],
+        );
+        let __spring_next = || -> ::spring::SpringResult<::spring::aop::BoxedValue> {
+            let __spring_value: ::spring::SpringResult<String> =
+                ::greeting_lib::farewell::FarewellRepository::farewell(
+                    self.inner.as_ref(),
+                    __spring_arg_0,
+                );
+            Ok(Box::new(__spring_value))
+        };
+        match self.chain.invoke(&__spring_join_point, &__spring_next) {
+            Ok(__spring_value) => {
+                match __spring_value.downcast::<::spring::SpringResult<String>>() {
+                    Ok(__spring_value) => *__spring_value,
+                    Err(_) => Err(::spring::SpringError::aop(format!(
+                        "AOP result type mismatch for {}::{}",
+                        "FarewellRepository", "farewell"
+                    ))),
+                }
+            }
+            Err(__spring_error) => Err(__spring_error),
+        }
+    }
+}
+fn __spring_imported_factory_greeting_lib_in_memory_farewell_repository(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let __spring_inner_any: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        ::greeting_lib::generated::__spring_typed_factory_0(ctx)?;
+    let __spring_inner: std::sync::Arc<::greeting_lib::farewell::InMemoryFarewellRepository> =
+        match std::sync::Arc::downcast::<::greeting_lib::farewell::InMemoryFarewellRepository>(
+            __spring_inner_any.clone(),
+        ) {
+            Ok(__spring_typed) => __spring_typed,
+            Err(_) => {
+                return Err(::spring::SpringError::invalid_definition(
+                    "library typed factory produced an unexpected instance type",
+                ));
+            }
+        };
+    let __spring_inner_trait: std::sync::Arc<dyn ::greeting_lib::farewell::FarewellRepository> =
+        __spring_inner;
+    let __spring_advices: Vec<std::sync::Arc<dyn ::spring::aop::Advice>> = vec![
+        std::sync::Arc::new(__SpringAdvice4_cross_crate_aspect_around_farewell::new(
+            ctx.require::<crate::beans::CrossCrateAspect>("crossCrateAspect")?,
+            "FarewellRepository.farewell",
+            20i32,
+        )) as std::sync::Arc<dyn ::spring::aop::Advice>,
+    ];
+    let __spring_chain = ::spring::aop::AdviceChain::new(__spring_advices);
+    let __spring_async_advices: Vec<std::sync::Arc<dyn ::spring::aop::AsyncAdvice>> = vec![];
+    let __spring_async_chain = ::spring::aop::AsyncAdviceChain::new(__spring_async_advices);
+    let __spring_proxy = InMemoryFarewellRepositoryAppProxy {
+        inner: __spring_inner_trait,
+        inner_any: __spring_inner_any,
+        chain: __spring_chain,
+        async_chain: __spring_async_chain,
+    };
+    Ok(std::sync::Arc::new(__spring_proxy))
+}
+fn __spring_imported_definition_greeting_lib_in_memory_farewell_repository(
+) -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("inMemoryFarewellRepository")
+        .type_name("InMemoryFarewellRepository")
+        .effective_type_name("InMemoryFarewellRepositoryAppProxy")
+        .role(::spring::BeanRole::Repository)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(0i32)
+        .type_id(std::any::TypeId::of::<InMemoryFarewellRepositoryAppProxy>())
+        .source("src/farewell.rs", 12u32);
+    let builder = builder.dependencies(["crossCrateAspect"]);
+    let builder = builder.aspects(["crossCrateAspect"]);
+    let builder = builder.when_shared(::spring::when(::spring::on_property("greeting.farewell")));
+    builder
+        .factory(__spring_imported_factory_greeting_lib_in_memory_farewell_repository)
+        .build()
+}
+pub struct InMemoryGreetingRepositoryAppProxy {
+    inner: std::sync::Arc<dyn ::greeting_lib::repository::GreetingRepository>,
+    inner_any: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    chain: ::spring::aop::AdviceChain,
+    async_chain: ::spring::aop::AsyncAdviceChain,
+}
+impl ::greeting_lib::repository::GreetingRepository for InMemoryGreetingRepositoryAppProxy {
+    fn find_name(&self) -> String {
+        ::greeting_lib::repository::GreetingRepository::find_name(self.inner.as_ref())
+    }
+    fn find_message(&self, __spring_arg_0: &str) -> ::spring::SpringResult<String> {
+        let __spring_join_point = ::spring::aop::JoinPoint::new(
+            "inMemoryGreetingRepository",
+            "InMemoryGreetingRepository",
+            Some("GreetingRepository"),
+            "find_message",
+            vec![format!("{:?}", __spring_arg_0)],
+        );
+        let __spring_next = || -> ::spring::SpringResult<::spring::aop::BoxedValue> {
+            let __spring_value: ::spring::SpringResult<String> =
+                ::greeting_lib::repository::GreetingRepository::find_message(
+                    self.inner.as_ref(),
+                    __spring_arg_0,
+                );
+            Ok(Box::new(__spring_value))
+        };
+        match self.chain.invoke(&__spring_join_point, &__spring_next) {
+            Ok(__spring_value) => {
+                match __spring_value.downcast::<::spring::SpringResult<String>>() {
+                    Ok(__spring_value) => *__spring_value,
+                    Err(_) => Err(::spring::SpringError::aop(format!(
+                        "AOP result type mismatch for {}::{}",
+                        "GreetingRepository", "find_message"
+                    ))),
+                }
+            }
+            Err(__spring_error) => Err(__spring_error),
+        }
+    }
+}
+fn __spring_imported_factory_greeting_lib_in_memory_greeting_repository(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let __spring_inner_any: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        ::greeting_lib::generated::__spring_typed_factory_1(ctx)?;
+    let __spring_inner: std::sync::Arc<::greeting_lib::repository::InMemoryGreetingRepository> =
+        match std::sync::Arc::downcast::<::greeting_lib::repository::InMemoryGreetingRepository>(
+            __spring_inner_any.clone(),
+        ) {
+            Ok(__spring_typed) => __spring_typed,
+            Err(_) => {
+                return Err(::spring::SpringError::invalid_definition(
+                    "library typed factory produced an unexpected instance type",
+                ));
+            }
+        };
+    let __spring_inner_trait: std::sync::Arc<dyn ::greeting_lib::repository::GreetingRepository> =
+        __spring_inner;
+    let __spring_advices: Vec<std::sync::Arc<dyn ::spring::aop::Advice>> = vec![
+        std::sync::Arc::new(__SpringAdvice2_cross_crate_aspect_before::new(
+            ctx.require::<crate::beans::CrossCrateAspect>("crossCrateAspect")?,
+            "GreetingRepository.find_message",
+            5i32,
+        )) as std::sync::Arc<dyn ::spring::aop::Advice>,
+        std::sync::Arc::new(__SpringAdvice3_cross_crate_aspect_around_message::new(
+            ctx.require::<crate::beans::CrossCrateAspect>("crossCrateAspect")?,
+            "GreetingRepository.find_message",
+            20i32,
+        )) as std::sync::Arc<dyn ::spring::aop::Advice>,
+    ];
+    let __spring_chain = ::spring::aop::AdviceChain::new(__spring_advices);
+    let __spring_async_advices: Vec<std::sync::Arc<dyn ::spring::aop::AsyncAdvice>> = vec![];
+    let __spring_async_chain = ::spring::aop::AsyncAdviceChain::new(__spring_async_advices);
+    let __spring_proxy = InMemoryGreetingRepositoryAppProxy {
+        inner: __spring_inner_trait,
+        inner_any: __spring_inner_any,
+        chain: __spring_chain,
+        async_chain: __spring_async_chain,
+    };
+    Ok(std::sync::Arc::new(__spring_proxy))
+}
+fn __spring_imported_definition_greeting_lib_in_memory_greeting_repository(
+) -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("inMemoryGreetingRepository")
+        .type_name("InMemoryGreetingRepository")
+        .effective_type_name("InMemoryGreetingRepositoryAppProxy")
+        .role(::spring::BeanRole::Repository)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(1i32)
+        .type_id(std::any::TypeId::of::<InMemoryGreetingRepositoryAppProxy>())
+        .source("src/repository.rs", 12u32);
+    let builder = builder.dependencies(["crossCrateAspect"]);
+    let builder = builder.config_keys(["greeting.name"]);
+    let builder = builder.aspects(["crossCrateAspect"]);
+    builder
+        .factory(__spring_imported_factory_greeting_lib_in_memory_greeting_repository)
+        .build()
+}
 fn __spring_factory_0(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::GreetingServiceImpl {
         repository: {
-            let __spring_dependency: std::sync::Arc<
-                ::greeting_lib::repository::InMemoryGreetingRepository,
-            > = ctx.require("inMemoryGreetingRepository")?;
+            let __spring_dependency: std::sync::Arc<InMemoryGreetingRepositoryAppProxy> =
+                ctx.require("inMemoryGreetingRepository")?;
+            let __spring_dependency: std::sync::Arc<dyn ::greeting_lib::GreetingRepository> =
+                __spring_dependency;
+            __spring_dependency
+        },
+        prefix: ctx
+            .config()
+            .get_or_json::<String>("greeting.prefix", "\"dear\"")?,
+        punctuation: ctx
+            .config()
+            .get_or_json::<String>("greeting.punctuation", "\"!\"")?,
+    };
+    __spring_bean.warm_up();
+    let __spring_target = std::sync::Arc::new(__spring_bean);
+    let __spring_advices: Vec<std::sync::Arc<dyn ::spring::aop::Advice>> = vec![
+        std::sync::Arc::new(__SpringAdvice0_logging_aspect_before_greet::new(
+            ctx.require::<crate::beans::LoggingAspect>("loggingAspect")?,
+            "GreetingService.greet",
+            5i32,
+        )) as std::sync::Arc<dyn ::spring::aop::Advice>,
+        std::sync::Arc::new(__SpringAdvice1_logging_aspect_around_greet::new(
+            ctx.require::<crate::beans::LoggingAspect>("loggingAspect")?,
+            "GreetingService.greet",
+            10i32,
+        )) as std::sync::Arc<dyn ::spring::aop::Advice>,
+    ];
+    let __spring_chain = ::spring::aop::AdviceChain::new(__spring_advices);
+    let __spring_async_advices: Vec<std::sync::Arc<dyn ::spring::aop::AsyncAdvice>> = vec![];
+    let __spring_async_chain = ::spring::aop::AsyncAdviceChain::new(__spring_async_advices);
+    let __spring_proxy = GreetingServiceImplProxy {
+        target: __spring_target,
+        chain: __spring_chain,
+        async_chain: __spring_async_chain,
+    };
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_proxy);
+    Ok(__spring_instance)
+}
+pub fn __spring_typed_factory_0(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::GreetingServiceImpl {
+        repository: {
+            let __spring_dependency: std::sync::Arc<InMemoryGreetingRepositoryAppProxy> =
+                ctx.require("inMemoryGreetingRepository")?;
             let __spring_dependency: std::sync::Arc<dyn ::greeting_lib::GreetingRepository> =
                 __spring_dependency;
             __spring_dependency
@@ -181,9 +536,8 @@ fn __spring_factory_1(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::GreetingAnnouncer::new({
-        let __spring_dependency: std::sync::Arc<
-            ::greeting_lib::repository::InMemoryGreetingRepository,
-        > = ctx.require("inMemoryGreetingRepository")?;
+        let __spring_dependency: std::sync::Arc<InMemoryGreetingRepositoryAppProxy> =
+            ctx.require("inMemoryGreetingRepository")?;
         let __spring_dependency: std::sync::Arc<dyn ::greeting_lib::GreetingRepository> =
             __spring_dependency;
         __spring_dependency
@@ -241,7 +595,7 @@ fn __spring_factory_5(
 fn __spring_factory_6(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
-    let mut __spring_bean = crate::beans::StartupTasks;
+    let mut __spring_bean = crate::beans::CrossCrateAspect;
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
@@ -249,7 +603,22 @@ fn __spring_factory_6(
 fn __spring_factory_7(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
-    let mut __spring_bean = crate::beans::Heartbeat;
+    let mut __spring_bean = crate::beans::CrossCrateCheck {
+        repository: {
+            let __spring_dependency: std::sync::Arc<InMemoryGreetingRepositoryAppProxy> =
+                ctx.require("inMemoryGreetingRepository")?;
+            let __spring_dependency: std::sync::Arc<dyn ::greeting_lib::GreetingRepository> =
+                __spring_dependency;
+            __spring_dependency
+        },
+        farewell: {
+            let __spring_dependency: std::sync::Arc<InMemoryFarewellRepositoryAppProxy> =
+                ctx.require("inMemoryFarewellRepository")?;
+            let __spring_dependency: std::sync::Arc<dyn ::greeting_lib::FarewellRepository> =
+                __spring_dependency;
+            __spring_dependency
+        },
+    };
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
@@ -257,7 +626,7 @@ fn __spring_factory_7(
 fn __spring_factory_8(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
-    let mut __spring_bean = crate::beans::TrimFilter;
+    let mut __spring_bean = crate::beans::StartupTasks;
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
@@ -265,7 +634,7 @@ fn __spring_factory_8(
 fn __spring_factory_9(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
-    let mut __spring_bean = crate::beans::MarkFilter;
+    let mut __spring_bean = crate::beans::Heartbeat;
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
@@ -273,12 +642,52 @@ fn __spring_factory_9(
 fn __spring_factory_10(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
-    let mut __spring_bean = crate::beans::CounterFilter;
+    let mut __spring_bean = crate::beans::TrimFilter;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+pub fn __spring_typed_factory_10(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::TrimFilter;
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
 fn __spring_factory_11(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::MarkFilter;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+pub fn __spring_typed_factory_11(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::MarkFilter;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_12(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::CounterFilter;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+pub fn __spring_typed_factory_12(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    let mut __spring_bean = crate::beans::CounterFilter;
+    let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(__spring_bean);
+    Ok(__spring_instance)
+}
+fn __spring_factory_13(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::GreetingPipeline {
@@ -310,7 +719,7 @@ fn __spring_factory_11(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_12(
+fn __spring_factory_14(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::RetryPolicy::new(
@@ -321,7 +730,7 @@ fn __spring_factory_12(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_13(
+fn __spring_factory_15(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::InfraConfig {
@@ -331,7 +740,7 @@ fn __spring_factory_13(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_14(
+fn __spring_factory_16(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::PoolReporter {
@@ -353,7 +762,7 @@ fn __spring_factory_14(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_15(
+fn __spring_factory_17(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::DevBanner;
@@ -361,7 +770,7 @@ fn __spring_factory_15(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_16(
+fn __spring_factory_18(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::ProdGuard;
@@ -369,7 +778,7 @@ fn __spring_factory_16(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_17(
+fn __spring_factory_19(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::LazyKnight {
@@ -396,7 +805,7 @@ fn __spring_factory_17(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_18(
+fn __spring_factory_20(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::LazySquire {
@@ -423,7 +832,7 @@ fn __spring_factory_18(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_19(
+fn __spring_factory_21(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let mut __spring_bean = crate::beans::LazyWiringCheck {
@@ -468,7 +877,7 @@ fn __spring_factory_19(
         std::sync::Arc::new(__spring_bean);
     Ok(__spring_instance)
 }
-fn __spring_factory_20(
+fn __spring_factory_22(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let __spring_parent: std::sync::Arc<crate::beans::InfraConfig> = ctx.require("infraConfig")?;
@@ -476,7 +885,7 @@ fn __spring_factory_20(
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> = __spring_bean;
     Ok(__spring_instance)
 }
-fn __spring_factory_21(
+fn __spring_factory_23(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
     let __spring_parent: std::sync::Arc<crate::beans::InfraConfig> = ctx.require("infraConfig")?;
@@ -504,7 +913,28 @@ fn __spring_destroy_0(instance: &::spring::BeanInstance) -> ::spring::SpringResu
         })?;
     bean.__spring_pre_destroy()
 }
-fn __spring_runner_6(
+pub fn __spring_typed_destroy_0(instance: &::spring::BeanInstance) -> ::spring::SpringResult<()> {
+    let bean = instance
+        .downcast_ref::<GreetingServiceImplProxy>()
+        .ok_or_else(|| {
+            ::spring::SpringError::lifecycle(
+                "greetingService",
+                "destroy",
+                "bean instance did not match the expected type",
+            )
+        })?;
+    bean.__spring_pre_destroy()
+}
+fn __spring_runner_7(
+    instance: &::spring::BeanInstance,
+) -> Option<std::sync::Arc<dyn ::spring::Runner>> {
+    instance
+        .clone()
+        .downcast::<crate::beans::CrossCrateCheck>()
+        .ok()
+        .map(|bean| bean as std::sync::Arc<dyn ::spring::Runner>)
+}
+fn __spring_runner_8(
     instance: &::spring::BeanInstance,
 ) -> Option<std::sync::Arc<dyn ::spring::Runner>> {
     instance
@@ -513,7 +943,7 @@ fn __spring_runner_6(
         .ok()
         .map(|bean| bean as std::sync::Arc<dyn ::spring::Runner>)
 }
-fn __spring_server_7(
+fn __spring_server_9(
     instance: &::spring::BeanInstance,
 ) -> Option<std::sync::Arc<dyn ::spring::Server>> {
     instance
@@ -522,7 +952,7 @@ fn __spring_server_7(
         .ok()
         .map(|bean| bean as std::sync::Arc<dyn ::spring::Server>)
 }
-fn __spring_runner_19(
+fn __spring_runner_21(
     instance: &::spring::BeanInstance,
 ) -> Option<std::sync::Arc<dyn ::spring::Runner>> {
     instance
@@ -531,7 +961,7 @@ fn __spring_runner_19(
         .ok()
         .map(|bean| bean as std::sync::Arc<dyn ::spring::Runner>)
 }
-fn __spring_definition_0() -> ::spring::BeanDefinition {
+pub fn __spring_definition_0() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("greetingService")
         .type_name("GreetingServiceImpl")
         .effective_type_name("GreetingServiceImplProxy")
@@ -556,7 +986,7 @@ fn __spring_definition_0() -> ::spring::BeanDefinition {
     let builder = builder.destroy(__spring_destroy_0);
     builder.factory(__spring_factory_0).build()
 }
-fn __spring_definition_1() -> ::spring::BeanDefinition {
+pub fn __spring_definition_1() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("greetingAnnouncer")
         .type_name("GreetingAnnouncer")
         .effective_type_name("GreetingAnnouncer")
@@ -578,7 +1008,7 @@ fn __spring_definition_1() -> ::spring::BeanDefinition {
     }]);
     builder.factory(__spring_factory_1).build()
 }
-fn __spring_definition_2() -> ::spring::BeanDefinition {
+pub fn __spring_definition_2() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("requestId")
         .type_name("RequestId")
         .effective_type_name("RequestId")
@@ -592,7 +1022,7 @@ fn __spring_definition_2() -> ::spring::BeanDefinition {
     let builder = builder.config_keys(["request.prefix"]);
     builder.factory(__spring_factory_2).build()
 }
-fn __spring_definition_3() -> ::spring::BeanDefinition {
+pub fn __spring_definition_3() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("appSettings")
         .type_name("AppSettings")
         .effective_type_name("AppSettings")
@@ -606,7 +1036,7 @@ fn __spring_definition_3() -> ::spring::BeanDefinition {
     let builder = builder.config_keys(["app"]);
     builder.factory(__spring_factory_3).build()
 }
-fn __spring_definition_4() -> ::spring::BeanDefinition {
+pub fn __spring_definition_4() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("auditLog")
         .type_name("AuditLog")
         .effective_type_name("AuditLog")
@@ -620,7 +1050,7 @@ fn __spring_definition_4() -> ::spring::BeanDefinition {
     let builder = builder.config_keys(["audit.enabled"]);
     builder.factory(__spring_factory_4).build()
 }
-fn __spring_definition_5() -> ::spring::BeanDefinition {
+pub fn __spring_definition_5() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("loggingAspect")
         .type_name("LoggingAspect")
         .effective_type_name("LoggingAspect")
@@ -658,7 +1088,77 @@ fn __spring_definition_5() -> ::spring::BeanDefinition {
     }]);
     builder.factory(__spring_factory_5).build()
 }
-fn __spring_definition_6() -> ::spring::BeanDefinition {
+pub fn __spring_definition_6() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("crossCrateAspect")
+        .type_name("CrossCrateAspect")
+        .effective_type_name("CrossCrateAspect")
+        .role(::spring::BeanRole::Aspect)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(6i32)
+        .type_id(std::any::TypeId::of::<crate::beans::CrossCrateAspect>())
+        .source("src/beans.rs", 131u32);
+    let builder = builder.advices(vec![
+        ::spring::AdviceInfo {
+            kind: "before".to_string(),
+            method: "before".to_string(),
+            pointcut: "GreetingRepository.find_message".to_string(),
+            order: 5i32,
+            is_async: false,
+        },
+        ::spring::AdviceInfo {
+            kind: "around".to_string(),
+            method: "around_message".to_string(),
+            pointcut: "GreetingRepository.find_message".to_string(),
+            order: 20i32,
+            is_async: false,
+        },
+        ::spring::AdviceInfo {
+            kind: "around".to_string(),
+            method: "around_farewell".to_string(),
+            pointcut: "FarewellRepository.farewell".to_string(),
+            order: 20i32,
+            is_async: false,
+        },
+    ]);
+    builder.factory(__spring_factory_6).build()
+}
+pub fn __spring_definition_7() -> ::spring::BeanDefinition {
+    let builder = ::spring::BeanDefinition::builder("crossCrateCheck")
+        .type_name("CrossCrateCheck")
+        .effective_type_name("CrossCrateCheck")
+        .role(::spring::BeanRole::Service)
+        .scope(::spring::Scope::Singleton)
+        .lazy(false)
+        .primary(false)
+        .order(7i32)
+        .type_id(std::any::TypeId::of::<crate::beans::CrossCrateCheck>())
+        .source("src/beans.rs", 168u32);
+    let builder =
+        builder.dependencies(["inMemoryGreetingRepository", "inMemoryFarewellRepository"]);
+    let builder = builder.wiring(vec![
+        ::spring::WiringInfo {
+            owner: "crossCrateCheck".to_string(),
+            site: "field `repository`".to_string(),
+            requested: "trait `GreetingRepository`".to_string(),
+            candidates: vec!["inMemoryGreetingRepository".to_string()],
+            selected: vec!["inMemoryGreetingRepository".to_string()],
+            reason: "only candidate".to_string(),
+        },
+        ::spring::WiringInfo {
+            owner: "crossCrateCheck".to_string(),
+            site: "field `farewell`".to_string(),
+            requested: "trait `FarewellRepository`".to_string(),
+            candidates: vec!["inMemoryFarewellRepository".to_string()],
+            selected: vec!["inMemoryFarewellRepository".to_string()],
+            reason: "only candidate".to_string(),
+        },
+    ]);
+    let builder = builder.runner(__spring_runner_7);
+    builder.factory(__spring_factory_7).build()
+}
+pub fn __spring_definition_8() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("startupTasks")
         .type_name("StartupTasks")
         .effective_type_name("StartupTasks")
@@ -666,13 +1166,13 @@ fn __spring_definition_6() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(6i32)
+        .order(8i32)
         .type_id(std::any::TypeId::of::<crate::beans::StartupTasks>())
-        .source("src/beans.rs", 128u32);
-    let builder = builder.runner(__spring_runner_6);
-    builder.factory(__spring_factory_6).build()
+        .source("src/beans.rs", 190u32);
+    let builder = builder.runner(__spring_runner_8);
+    builder.factory(__spring_factory_8).build()
 }
-fn __spring_definition_7() -> ::spring::BeanDefinition {
+pub fn __spring_definition_9() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("heartbeat")
         .type_name("Heartbeat")
         .effective_type_name("Heartbeat")
@@ -680,13 +1180,13 @@ fn __spring_definition_7() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(7i32)
+        .order(9i32)
         .type_id(std::any::TypeId::of::<crate::beans::Heartbeat>())
-        .source("src/beans.rs", 141u32);
-    let builder = builder.server(__spring_server_7);
-    builder.factory(__spring_factory_7).build()
+        .source("src/beans.rs", 203u32);
+    let builder = builder.server(__spring_server_9);
+    builder.factory(__spring_factory_9).build()
 }
-fn __spring_definition_8() -> ::spring::BeanDefinition {
+pub fn __spring_definition_10() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("trimFilter")
         .type_name("TrimFilter")
         .effective_type_name("TrimFilter")
@@ -694,12 +1194,12 @@ fn __spring_definition_8() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(8i32)
+        .order(10i32)
         .type_id(std::any::TypeId::of::<crate::beans::TrimFilter>())
-        .source("src/beans.rs", 168u32);
-    builder.factory(__spring_factory_8).build()
+        .source("src/beans.rs", 230u32);
+    builder.factory(__spring_factory_10).build()
 }
-fn __spring_definition_9() -> ::spring::BeanDefinition {
+pub fn __spring_definition_11() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("markFilter")
         .type_name("MarkFilter")
         .effective_type_name("MarkFilter")
@@ -707,12 +1207,12 @@ fn __spring_definition_9() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(9i32)
+        .order(11i32)
         .type_id(std::any::TypeId::of::<crate::beans::MarkFilter>())
-        .source("src/beans.rs", 181u32);
-    builder.factory(__spring_factory_9).build()
+        .source("src/beans.rs", 243u32);
+    builder.factory(__spring_factory_11).build()
 }
-fn __spring_definition_10() -> ::spring::BeanDefinition {
+pub fn __spring_definition_12() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("counterFilter")
         .type_name("CounterFilter")
         .effective_type_name("CounterFilter")
@@ -720,12 +1220,12 @@ fn __spring_definition_10() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(10i32)
+        .order(12i32)
         .type_id(std::any::TypeId::of::<crate::beans::CounterFilter>())
-        .source("src/beans.rs", 194u32);
-    builder.factory(__spring_factory_10).build()
+        .source("src/beans.rs", 256u32);
+    builder.factory(__spring_factory_12).build()
 }
-fn __spring_definition_11() -> ::spring::BeanDefinition {
+pub fn __spring_definition_13() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("greetingPipeline")
         .type_name("GreetingPipeline")
         .effective_type_name("GreetingPipeline")
@@ -733,9 +1233,9 @@ fn __spring_definition_11() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(11i32)
+        .order(13i32)
         .type_id(std::any::TypeId::of::<crate::beans::GreetingPipeline>())
-        .source("src/beans.rs", 208u32);
+        .source("src/beans.rs", 270u32);
     let builder = builder.dependencies(["trimFilter", "counterFilter", "markFilter"]);
     let builder = builder.wiring(vec![::spring::WiringInfo {
         owner: "greetingPipeline".to_string(),
@@ -753,9 +1253,9 @@ fn __spring_definition_11() -> ::spring::BeanDefinition {
         ],
         reason: "explicit order tag".to_string(),
     }]);
-    builder.factory(__spring_factory_11).build()
+    builder.factory(__spring_factory_13).build()
 }
-fn __spring_definition_12() -> ::spring::BeanDefinition {
+pub fn __spring_definition_14() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("retryPolicy")
         .type_name("RetryPolicy")
         .effective_type_name("RetryPolicy")
@@ -763,13 +1263,13 @@ fn __spring_definition_12() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(12i32)
+        .order(14i32)
         .type_id(std::any::TypeId::of::<crate::beans::RetryPolicy>())
-        .source("src/beans.rs", 226u32);
+        .source("src/beans.rs", 288u32);
     let builder = builder.config_keys(["retry.attempts", "retry.delay-ms"]);
-    builder.factory(__spring_factory_12).build()
+    builder.factory(__spring_factory_14).build()
 }
-fn __spring_definition_13() -> ::spring::BeanDefinition {
+pub fn __spring_definition_15() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("infraConfig")
         .type_name("InfraConfig")
         .effective_type_name("InfraConfig")
@@ -777,13 +1277,13 @@ fn __spring_definition_13() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(13i32)
+        .order(15i32)
         .type_id(std::any::TypeId::of::<crate::beans::InfraConfig>())
-        .source("src/beans.rs", 251u32);
+        .source("src/beans.rs", 313u32);
     let builder = builder.config_keys(["infra.pool-size"]);
-    builder.factory(__spring_factory_13).build()
+    builder.factory(__spring_factory_15).build()
 }
-fn __spring_definition_14() -> ::spring::BeanDefinition {
+pub fn __spring_definition_16() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("poolReporter")
         .type_name("PoolReporter")
         .effective_type_name("PoolReporter")
@@ -791,9 +1291,9 @@ fn __spring_definition_14() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(14i32)
+        .order(16i32)
         .type_id(std::any::TypeId::of::<crate::beans::PoolReporter>())
-        .source("src/beans.rs", 272u32);
+        .source("src/beans.rs", 334u32);
     let builder = builder.dependencies(["connectionPool", "auditSink"]);
     let builder = builder.wiring(vec![
         ::spring::WiringInfo {
@@ -813,9 +1313,9 @@ fn __spring_definition_14() -> ::spring::BeanDefinition {
             reason: "explicit bean name".to_string(),
         },
     ]);
-    builder.factory(__spring_factory_14).build()
+    builder.factory(__spring_factory_16).build()
 }
-fn __spring_definition_15() -> ::spring::BeanDefinition {
+pub fn __spring_definition_17() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("devBanner")
         .type_name("DevBanner")
         .effective_type_name("DevBanner")
@@ -823,13 +1323,13 @@ fn __spring_definition_15() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(15i32)
+        .order(17i32)
         .type_id(std::any::TypeId::of::<crate::beans::DevBanner>())
-        .source("src/beans.rs", 288u32);
+        .source("src/beans.rs", 350u32);
     let builder = builder.when_shared(::spring::when(::spring::on_profile(["dev"])));
-    builder.factory(__spring_factory_15).build()
+    builder.factory(__spring_factory_17).build()
 }
-fn __spring_definition_16() -> ::spring::BeanDefinition {
+pub fn __spring_definition_18() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("prodGuard")
         .type_name("ProdGuard")
         .effective_type_name("ProdGuard")
@@ -837,13 +1337,13 @@ fn __spring_definition_16() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(16i32)
+        .order(18i32)
         .type_id(std::any::TypeId::of::<crate::beans::ProdGuard>())
-        .source("src/beans.rs", 299u32);
+        .source("src/beans.rs", 361u32);
     let builder = builder.when_shared(::spring::when(::spring::on_profile(["prod"])));
-    builder.factory(__spring_factory_16).build()
+    builder.factory(__spring_factory_18).build()
 }
-fn __spring_definition_17() -> ::spring::BeanDefinition {
+pub fn __spring_definition_19() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("lazyKnight")
         .type_name("LazyKnight")
         .effective_type_name("LazyKnight")
@@ -851,9 +1351,9 @@ fn __spring_definition_17() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(17i32)
+        .order(19i32)
         .type_id(std::any::TypeId::of::<crate::beans::LazyKnight>())
-        .source("src/beans.rs", 309u32);
+        .source("src/beans.rs", 371u32);
     let builder = builder.wiring(vec![::spring::WiringInfo {
         owner: "lazyKnight".to_string(),
         site: "field `peer`".to_string(),
@@ -862,9 +1362,9 @@ fn __spring_definition_17() -> ::spring::BeanDefinition {
         selected: vec!["lazySquire".to_string()],
         reason: "lazy edge, filled after refresh".to_string(),
     }]);
-    builder.factory(__spring_factory_17).build()
+    builder.factory(__spring_factory_19).build()
 }
-fn __spring_definition_18() -> ::spring::BeanDefinition {
+pub fn __spring_definition_20() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("lazySquire")
         .type_name("LazySquire")
         .effective_type_name("LazySquire")
@@ -872,9 +1372,9 @@ fn __spring_definition_18() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(18i32)
+        .order(20i32)
         .type_id(std::any::TypeId::of::<crate::beans::LazySquire>())
-        .source("src/beans.rs", 323u32);
+        .source("src/beans.rs", 385u32);
     let builder = builder.wiring(vec![::spring::WiringInfo {
         owner: "lazySquire".to_string(),
         site: "field `peer`".to_string(),
@@ -883,9 +1383,9 @@ fn __spring_definition_18() -> ::spring::BeanDefinition {
         selected: vec!["lazyKnight".to_string()],
         reason: "lazy edge, filled after refresh".to_string(),
     }]);
-    builder.factory(__spring_factory_18).build()
+    builder.factory(__spring_factory_20).build()
 }
-fn __spring_definition_19() -> ::spring::BeanDefinition {
+pub fn __spring_definition_21() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("lazyWiringCheck")
         .type_name("LazyWiringCheck")
         .effective_type_name("LazyWiringCheck")
@@ -893,9 +1393,9 @@ fn __spring_definition_19() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(19i32)
+        .order(21i32)
         .type_id(std::any::TypeId::of::<crate::beans::LazyWiringCheck>())
-        .source("src/beans.rs", 339u32);
+        .source("src/beans.rs", 401u32);
     let builder = builder.wiring(vec![
         ::spring::WiringInfo {
             owner: "lazyWiringCheck".to_string(),
@@ -914,10 +1414,10 @@ fn __spring_definition_19() -> ::spring::BeanDefinition {
             reason: "lazy edge, filled after refresh".to_string(),
         },
     ]);
-    let builder = builder.runner(__spring_runner_19);
-    builder.factory(__spring_factory_19).build()
+    let builder = builder.runner(__spring_runner_21);
+    builder.factory(__spring_factory_21).build()
 }
-fn __spring_definition_20() -> ::spring::BeanDefinition {
+pub fn __spring_definition_22() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("connectionPool")
         .type_name("ConnectionPool")
         .effective_type_name("ConnectionPool")
@@ -925,13 +1425,13 @@ fn __spring_definition_20() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(true)
-        .order(20i32)
+        .order(22i32)
         .type_id(std::any::TypeId::of::<crate::beans::ConnectionPool>())
-        .source("src/beans.rs", 259u32);
+        .source("src/beans.rs", 321u32);
     let builder = builder.dependencies(["infraConfig"]);
-    builder.factory(__spring_factory_20).build()
+    builder.factory(__spring_factory_22).build()
 }
-fn __spring_definition_21() -> ::spring::BeanDefinition {
+pub fn __spring_definition_23() -> ::spring::BeanDefinition {
     let builder = ::spring::BeanDefinition::builder("auditSink")
         .type_name("AuditSink")
         .effective_type_name("AuditSink")
@@ -939,16 +1439,17 @@ fn __spring_definition_21() -> ::spring::BeanDefinition {
         .scope(::spring::Scope::Singleton)
         .lazy(false)
         .primary(false)
-        .order(21i32)
+        .order(23i32)
         .type_id(std::any::TypeId::of::<crate::beans::AuditSink>())
-        .source("src/beans.rs", 266u32);
+        .source("src/beans.rs", 328u32);
     let builder = builder.dependencies(["infraConfig"]);
-    builder.factory(__spring_factory_21).build()
+    builder.factory(__spring_factory_23).build()
 }
 #[doc = r" Generated bean definitions. Register with `SpringApplication`."]
 pub fn definitions() -> Vec<::spring::BeanDefinition> {
-    let mut definitions = Vec::with_capacity(22usize);
-    definitions.extend(::greeting_lib::generated::definitions());
+    let mut definitions = Vec::with_capacity(26usize);
+    definitions.push(__spring_imported_definition_greeting_lib_in_memory_farewell_repository());
+    definitions.push(__spring_imported_definition_greeting_lib_in_memory_greeting_repository());
     definitions.push(__spring_definition_0());
     definitions.push(__spring_definition_1());
     definitions.push(__spring_definition_2());
@@ -971,6 +1472,8 @@ pub fn definitions() -> Vec<::spring::BeanDefinition> {
     definitions.push(__spring_definition_19());
     definitions.push(__spring_definition_20());
     definitions.push(__spring_definition_21());
+    definitions.push(__spring_definition_22());
+    definitions.push(__spring_definition_23());
     definitions
 }
 pub fn get_greeting_service(
@@ -1002,6 +1505,16 @@ pub fn get_logging_aspect(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::LoggingAspect>> {
     ctx.require::<crate::beans::LoggingAspect>("loggingAspect")
+}
+pub fn get_cross_crate_aspect(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::CrossCrateAspect>> {
+    ctx.require::<crate::beans::CrossCrateAspect>("crossCrateAspect")
+}
+pub fn get_cross_crate_check(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<crate::beans::CrossCrateCheck>> {
+    ctx.require::<crate::beans::CrossCrateCheck>("crossCrateCheck")
 }
 pub fn get_startup_tasks(
     ctx: &::spring::Container,
@@ -1082,4 +1595,14 @@ pub fn get_audit_sink(
     ctx: &::spring::Container,
 ) -> ::spring::SpringResult<std::sync::Arc<crate::beans::AuditSink>> {
     ctx.require::<crate::beans::AuditSink>("auditSink")
+}
+pub fn get_in_memory_farewell_repository(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn ::greeting_lib::farewell::FarewellRepository>> {
+    Ok(ctx.require::<InMemoryFarewellRepositoryAppProxy>("inMemoryFarewellRepository")?)
+}
+pub fn get_in_memory_greeting_repository(
+    ctx: &::spring::Container,
+) -> ::spring::SpringResult<std::sync::Arc<dyn ::greeting_lib::repository::GreetingRepository>> {
+    Ok(ctx.require::<InMemoryGreetingRepositoryAppProxy>("inMemoryGreetingRepository")?)
 }

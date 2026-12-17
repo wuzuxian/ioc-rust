@@ -12,6 +12,9 @@ port = 8090
 prefix = "dear"
 name = "Rustacean"
 punctuation = "!"
+# Gates the conditionally exported `inMemoryFarewellRepository` in the
+# library; the cross-crate aspect advises it like a local bean.
+farewell = true
 
 [audit]
 enabled = true

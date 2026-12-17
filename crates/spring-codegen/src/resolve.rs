@@ -34,16 +34,16 @@ pub struct ResolvedModel {
     pub decisions: Vec<WiringDecision>,
 }
 
-pub fn resolve(mut model: Model, imports: ImportedPackages) -> ResolvedModel {
+pub fn resolve(mut model: Model, mut imports: ImportedPackages) -> ResolvedModel {
     rewrite_known_types(&mut model, &imports);
-    let advices = plan_aop(&mut model);
+    let advices = plan_aop(&mut model, &mut imports);
     validate_advices(&advices, &mut model.diagnostics);
     validate_lifecycle_beans(&mut model);
     validate_factory_methods(&mut model);
     synthesize_route_table(&mut model, &imports);
     let decisions = resolve_dependencies(&mut model, &imports);
     detect_cycles(&mut model);
-    validate_accessor_names(&mut model);
+    validate_accessor_names(&mut model, &imports);
     warn_on_use_import_conflicts(&mut model);
     ResolvedModel {
         model,
@@ -639,7 +639,7 @@ impl TypeRewriter {
     }
 }
 
-fn plan_aop(model: &mut Model) -> Vec<AdvicePlan> {
+fn plan_aop(model: &mut Model, imports: &mut crate::imports::ImportedPackages) -> Vec<AdvicePlan> {
     let mut advices = Vec::new();
     for bean in &model.beans {
         if bean.role != crate::ast::Role::Aspect {
@@ -664,11 +664,13 @@ fn plan_aop(model: &mut Model) -> Vec<AdvicePlan> {
     }
 
     let traits = &model.traits;
-    let beans = &mut model.beans;
     let mut matched = vec![false; advices.len()];
+    // Boundary diagnostics fire once per (advice, bean) pair, not once per
+    // matched method.
+    let mut reported_boundaries: HashSet<(usize, String)> = HashSet::new();
 
     for advice in &advices {
-        for bean in beans.iter_mut() {
+        for bean in model.beans.iter_mut() {
             if bean.role == crate::ast::Role::Aspect {
                 continue;
             }
@@ -775,12 +777,20 @@ fn plan_aop(model: &mut Model) -> Vec<AdvicePlan> {
             }
         }
 
+        plan_imported_aop(
+            advice,
+            imports,
+            &mut matched,
+            &mut reported_boundaries,
+            &mut model.diagnostics,
+        );
+
         if !matched[advice.index] {
             model.diagnostics.push(
                 Diagnostic::warning(
                     "W0200",
                     format!(
-                        "pointcut `{}` did not match any local trait method; AOP requires trait-based beans",
+                        "pointcut `{}` did not match any local or imported trait method; AOP requires trait-based beans",
                         advice.pointcut
                     ),
                 )
@@ -789,7 +799,7 @@ fn plan_aop(model: &mut Model) -> Vec<AdvicePlan> {
         }
     }
 
-    for bean in beans.iter_mut() {
+    for bean in model.beans.iter_mut() {
         bean.proxy_advices.sort_unstable();
         bean.proxy_advices.dedup();
         bean.proxied = !bean.proxy_advices.is_empty();
@@ -804,7 +814,219 @@ fn plan_aop(model: &mut Model) -> Vec<AdvicePlan> {
         }
     }
 
+    // Advised imported beans gain the same aspect dependency edges as local
+    // proxied beans, so the replacement definition guarantees the aspect
+    // beans are created first.
+    for package in imports.packages.iter_mut() {
+        for bean in package.beans.iter_mut() {
+            bean.proxy_advices.sort_unstable();
+            bean.proxy_advices.dedup();
+            for advice_index in &bean.proxy_advices {
+                let aspect_bean = advices[*advice_index].aspect_bean.clone();
+                push_unique(&mut bean.dependencies, aspect_bean);
+            }
+        }
+    }
+
     advices
+}
+
+/// Matches app advices against library-exported beans. Matched beans are
+/// wrap-proxied on the app side (`XxxAppProxy` chaining app advices outside
+/// the library's own proxy); pairing validations mirror the local pass.
+fn plan_imported_aop(
+    advice: &AdvicePlan,
+    imports: &mut crate::imports::ImportedPackages,
+    matched: &mut [bool],
+    reported_boundaries: &mut HashSet<(usize, String)>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for package in imports.packages.iter_mut() {
+        for bean in package.beans.iter_mut() {
+            if !bean.public || bean.role == "aspect" {
+                continue;
+            }
+            // Schema 1 libraries carry no method table, so matching falls
+            // back to name granularity and reports E0312 instead of silently
+            // ignoring the advice.
+            if !bean.has_signatures {
+                for trait_use in bean.traits.iter().filter(|t| t.proxy_supported) {
+                    if schema1_advice_targets_bean(
+                        &advice.pointcut,
+                        &bean.name,
+                        &bean.struct_name,
+                        &trait_use.name,
+                    ) {
+                        matched[advice.index] = true;
+                        if reported_boundaries.insert((advice.index, bean.name.clone())) {
+                            diagnostics.push(
+                                Diagnostic::error(
+                                    "E0312",
+                                    format!(
+                                        "advice `{}::{}` matches imported bean `{}` (`{}`), but library `{}` exports schema 1 metadata without trait signatures; regenerate the library with cargo-spring so its beans can be advised",
+                                        advice.aspect_struct,
+                                        advice.method,
+                                        bean.name,
+                                        trait_use.name,
+                                        package.crate_alias,
+                                    ),
+                                )
+                                .at(&advice.source),
+                            );
+                        }
+                        break;
+                    }
+                }
+                continue;
+            }
+            for trait_use in &bean.traits {
+                if !trait_use.proxy_supported || trait_use.methods.is_empty() {
+                    continue;
+                }
+                for method in &trait_use.methods {
+                    if !pointcut::matches(
+                        &advice.pointcut,
+                        &bean.name,
+                        &bean.struct_name,
+                        Some(&trait_use.name),
+                        &method.name,
+                    ) {
+                        continue;
+                    }
+                    matched[advice.index] = true;
+                    let boundary =
+                        |code: &str,
+                         message: String,
+                         reported: &mut HashSet<(usize, String)>,
+                         diagnostics: &mut Vec<Diagnostic>| {
+                            if reported.insert((advice.index, bean.name.clone())) {
+                                diagnostics
+                                    .push(Diagnostic::error(code, message).at(&advice.source));
+                            }
+                        };
+                    if !bean.has_signatures {
+                        boundary(
+                            "E0312",
+                            format!(
+                                "advice `{}::{}` matches imported bean `{}` (`{}.{}`), but library `{}` exports schema 1 metadata without trait signatures; regenerate the library with cargo-spring so its beans can be advised",
+                                advice.aspect_struct,
+                                advice.method,
+                                bean.name,
+                                trait_use.name,
+                                method.name,
+                                package.crate_alias,
+                            ),
+                            reported_boundaries,
+                            diagnostics,
+                        );
+                        continue;
+                    }
+                    if bean
+                        .traits
+                        .iter()
+                        .filter(|candidate| candidate.proxy_supported)
+                        .count()
+                        > 1
+                    {
+                        boundary(
+                            "E0313",
+                            format!(
+                                "advice `{}::{}` matches imported bean `{}`, which exports multiple proxyable traits ({}); advising multi-trait library beans is not supported yet",
+                                advice.aspect_struct,
+                                advice.method,
+                                bean.name,
+                                bean
+                                    .traits
+                                    .iter()
+                                    .filter(|candidate| candidate.proxy_supported)
+                                    .map(|candidate| candidate.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            ),
+                            reported_boundaries,
+                            diagnostics,
+                        );
+                        continue;
+                    }
+                    if !method.spring_result {
+                        diagnostics.push(
+                            Diagnostic::error(
+                                "E0201",
+                                format!(
+                                    "advised method `{}.{}` on imported bean `{}` must return `spring::SpringResult<T>` so advice errors can propagate",
+                                    trait_use.name, method.name, bean.name
+                                ),
+                            )
+                            .at(&advice.source),
+                        );
+                        continue;
+                    }
+                    if method.result.is_none() {
+                        diagnostics.push(
+                            Diagnostic::error(
+                                "E0202",
+                                format!(
+                                    "advised method `{}.{}` on imported bean `{}` must name a concrete `SpringResult<T>` type",
+                                    trait_use.name, method.name, bean.name
+                                ),
+                            )
+                            .at(&advice.source),
+                        );
+                        continue;
+                    }
+                    if advice.is_async != method.is_async {
+                        diagnostics.push(
+                            Diagnostic::error(
+                                "E0034",
+                                format!(
+                                    "advice `{}::{}` is {} but `{}.{}` is {}; an {} advice is required to wrap an {} method",
+                                    advice.aspect_struct,
+                                    advice.method,
+                                    if advice.is_async { "async" } else { "synchronous" },
+                                    trait_use.name,
+                                    method.name,
+                                    if method.is_async { "async" } else { "synchronous" },
+                                    if method.is_async { "async" } else { "synchronous" },
+                                    if method.is_async { "async" } else { "synchronous" },
+                                ),
+                            )
+                            .at(&advice.source),
+                        );
+                        continue;
+                    }
+
+                    bean.advised_methods
+                        .entry(trait_use.name.clone())
+                        .or_default()
+                        .insert(method.name.clone());
+                    if !bean.proxy_advices.contains(&advice.index) {
+                        bean.proxy_advices.push(advice.index);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Schema 1 libraries have no method table, so advice targeting is decided
+/// at name granularity: the pointcut names the bean, its struct, or the
+/// trait — optionally with a method suffix that cannot be verified yet.
+fn schema1_advice_targets_bean(
+    pointcut: &str,
+    bean_name: &str,
+    struct_name: &str,
+    trait_name: &str,
+) -> bool {
+    pointcut.split("||").any(|alternative| {
+        let pattern = pointcut::normalize(alternative);
+        if pattern.is_empty() {
+            return false;
+        }
+        let base = pattern.strip_suffix(".*").unwrap_or(&pattern);
+        [bean_name, struct_name, trait_name]
+            .iter()
+            .any(|name| pointcut::glob_match(base, name) || base.starts_with(&format!("{name}.")))
+    })
 }
 
 fn validate_advices(advices: &[AdvicePlan], diagnostics: &mut Vec<Diagnostic>) {
@@ -1018,13 +1240,24 @@ fn build_targets(
             if !bean.public {
                 continue;
             }
-            let path = &bean.effective_path;
+            // Advised imported beans are stored as the app-side wrap proxy
+            // (`XxxAppProxy`, generated in this crate's module), so the
+            // injection target — and the trait-only injection rule — follow
+            // the local proxied-bean conventions.
+            let advised = bean.advised();
+            let effective_path = if advised {
+                let app_proxy = format_ident!("{}AppProxy", bean.struct_name);
+                quote!(#app_proxy)
+            } else {
+                let path = &bean.effective_path;
+                quote!(#path)
+            };
             targets.push(Target {
                 name: bean.name.clone(),
                 struct_name: bean.struct_name.clone(),
-                effective_path: quote!(#path),
+                effective_path,
                 trait_object: None,
-                proxied: bean.proxied,
+                proxied: advised,
                 primary: bean.primary,
                 traits: bean
                     .traits
@@ -2463,7 +2696,7 @@ fn find_cycles(
     state[node] = 2;
 }
 
-fn validate_accessor_names(model: &mut Model) {
+fn validate_accessor_names(model: &mut Model, imports: &crate::imports::ImportedPackages) {
     let mut seen: HashMap<String, String> = HashMap::new();
     for bean in &model.beans {
         let accessor = format!("get_{}", crate::ast::snake_case(&bean.name));
@@ -2478,6 +2711,27 @@ fn validate_accessor_names(model: &mut Model) {
                 )
                 .at(&bean.source),
             );
+        }
+    }
+
+    // Advised imported beans get an app-side accessor too (the library's
+    // typed accessor no longer matches the stored wrap proxy), so their
+    // names join the collision check.
+    for package in &imports.packages {
+        for bean in package.beans.iter().filter(|bean| bean.advised()) {
+            let accessor = format!("get_{}", crate::ast::snake_case(&bean.name));
+            if let Some(previous) = seen.insert(accessor.clone(), bean.name.clone()) {
+                model.diagnostics.push(
+                    Diagnostic::error(
+                        "E0240",
+                        format!(
+                            "bean names `{previous}` and `{}` produce the same generated accessor `{accessor}`; rename one",
+                            bean.name
+                        ),
+                    )
+                    .at(&model.beans.first().map(|bean| bean.source.clone()).unwrap_or_default()),
+                );
+            }
         }
     }
 
@@ -2496,6 +2750,27 @@ fn validate_accessor_names(model: &mut Model) {
                         ),
                     )
                     .at(&bean.source),
+                );
+            }
+        }
+    }
+
+    // App-side wrap proxies for imported beans share the same namespace as
+    // local proxies (`XxxProxy` vs `XxxAppProxy` can still collide when two
+    // libraries export structs with the same name).
+    for package in &imports.packages {
+        for bean in package.beans.iter().filter(|bean| bean.advised()) {
+            let proxy = format!("{}AppProxy", bean.struct_name);
+            if let Some(previous) = proxy_names.insert(proxy.clone(), bean.name.clone()) {
+                model.diagnostics.push(
+                    Diagnostic::error(
+                        "E0241",
+                        format!(
+                            "beans `{previous}` and `{}` both need proxy type `{proxy}`; rename one struct",
+                            bean.name
+                        ),
+                    )
+                    .at(&model.beans.first().map(|bean| bean.source.clone()).unwrap_or_default()),
                 );
             }
         }

@@ -252,3 +252,197 @@ impl SyncTimingAspect {
         "check must not write generated code"
     );
 }
+
+/// Cross-crate fixture: a real library crate exports a proxyable bean (with a
+/// library-local advice and a `#[pre_destroy]` hook), the application weaves
+/// its own advices around the imported bean. Both crates go through
+/// `cargo spring generate` (library first — the documented order) and the
+/// application must compile: the wrap proxy, the typed-factory call, the
+/// destroy forwarding and the double advice chain all have to be valid Rust.
+#[test]
+fn cross_crate_advised_imports_pass_cargo_check() {
+    let workspace = tempfile::tempdir().unwrap();
+    let spring_path = workspace_root().join("crates").join("spring");
+    let lock = fs::read_to_string(workspace_root().join("Cargo.lock")).unwrap();
+
+    let library = workspace.path().join("fake-lib");
+    write(
+        &library.join("Cargo.toml"),
+        &format!(
+            r#"[package]
+name = "fake-lib"
+version = "0.1.0"
+edition = "2021"
+
+[package.metadata.spring]
+metadata = "src/generated/beans.json"
+
+[dependencies]
+spring = {{ path = {:?} }}
+"#,
+            spring_path.display().to_string()
+        ),
+    );
+    write(
+        &library.join("src/lib.rs"),
+        r#"pub mod generated;
+
+use spring::prelude::*;
+
+pub trait Storage: Send + Sync {
+    fn read(&self, key: &str) -> SpringResult<String>;
+}
+
+#[repository(name = "libStorage")]
+pub struct MemStorage {
+    #[value("lib.prefix", default = "lib")]
+    pub(crate) prefix: String,
+}
+
+impl Storage for MemStorage {
+    fn read(&self, key: &str) -> SpringResult<String> {
+        Ok(format!("{}::{key}", self.prefix))
+    }
+}
+
+impl MemStorage {
+    #[pre_destroy]
+    pub(crate) fn shutdown(&self) -> SpringResult<()> {
+        Ok(())
+    }
+}
+
+#[aspect(order = 5)]
+pub struct LibTimingAspect;
+
+impl LibTimingAspect {
+    #[around("Storage.read")]
+    pub(crate) fn around(
+        &self,
+        pjp: &ProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        pjp.proceed()
+    }
+}
+"#,
+    );
+
+    let app = workspace.path().join("app");
+    write(
+        &workspace.path().join("Cargo.toml"),
+        r#"[workspace]
+members = ["fake-lib", "app"]
+resolver = "2"
+"#,
+    );
+    write(&workspace.path().join("Cargo.lock"), &lock);
+    write(
+        &app.join("Cargo.toml"),
+        &format!(
+            r#"[package]
+name = "fake-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+spring = {{ path = {:?} }}
+fake-lib = {{ path = "../fake-lib" }}
+"#,
+            spring_path.display().to_string()
+        ),
+    );
+    write(
+        &app.join("src/beans.rs"),
+        r#"use spring::prelude::*;
+
+#[service]
+pub struct AppConsumer {
+    #[inject]
+    pub(crate) storage: Arc<dyn fake_lib::Storage>,
+}
+
+#[aspect(order = 1)]
+pub struct AppUppercaseAspect;
+
+impl AppUppercaseAspect {
+    #[before("Storage.read")]
+    pub(crate) fn before(&self, _join_point: &JoinPoint) {}
+
+    #[around("Storage.read")]
+    pub(crate) fn around(
+        &self,
+        pjp: &ProceedingJoinPoint<'_>,
+    ) -> SpringResult<Box<dyn std::any::Any + Send + Sync>> {
+        pjp.proceed()
+    }
+}
+"#,
+    );
+    write(
+        &app.join("src/main.rs"),
+        "mod beans;\nmod generated;\n\nfn main() {}\n",
+    );
+
+    // Library first, application second: the app reads the schema 2
+    // metadata the library just exported.
+    let (ok, stdout, stderr) = run_cli(&[
+        "generate".as_ref(),
+        "--manifest-path".as_ref(),
+        library.join("Cargo.toml").as_os_str(),
+    ]);
+    assert!(
+        ok,
+        "library generate failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let (ok, stdout, stderr) = run_cli(&[
+        "generate".as_ref(),
+        "--manifest-path".as_ref(),
+        app.join("Cargo.toml").as_os_str(),
+    ]);
+    assert!(
+        ok,
+        "app generate failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+
+    let output = Command::new("cargo")
+        .arg("check")
+        .arg("--offline")
+        .arg("--quiet")
+        .current_dir(&app)
+        .env("CARGO_TARGET_DIR", workspace_root().join("target"))
+        .output()
+        .expect("failed to spawn cargo check");
+    assert!(
+        output.status.success(),
+        "cross-crate advised imports failed to compile\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let generated = fs::read_to_string(app.join("src/generated/mod.rs")).unwrap();
+    // The app-side wrap proxy replaces the imported bean, chaining the app
+    // advices outside the library proxy (which carries the library advice).
+    assert!(generated.contains("MemStorageAppProxy"), "{generated}");
+    assert!(
+        generated.contains("__spring_imported_definition_fake_lib_lib_storage"),
+        "{generated}"
+    );
+    assert!(
+        generated.contains("::fake_lib::generated::__spring_typed_factory_0"),
+        "{generated}"
+    );
+    assert!(
+        generated.contains("::fake_lib::generated::__spring_typed_destroy_0"),
+        "{generated}"
+    );
+    // The library itself gained the typed factory and destroy exports.
+    let lib_generated = fs::read_to_string(library.join("src/generated/mod.rs")).unwrap();
+    assert!(
+        lib_generated.contains("pub fn __spring_typed_factory_0"),
+        "{lib_generated}"
+    );
+    assert!(
+        lib_generated.contains("pub fn __spring_typed_destroy_0"),
+        "{lib_generated}"
+    );
+}
