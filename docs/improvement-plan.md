@@ -20,6 +20,7 @@
 | **M7**（P4-1 ~ P4-7，收编 P1-2 / P2-4） | ✅ 已完成 | AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具、`Lazy<T>`、tracing 日志（见 §4 P4 与下方 M7 落地结果） |
 | **M8**（P5-1 ~ P5-3，关闭 P3-2） | ✅ 已完成 | 结构化事件字段 + `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动（见下方 M8 落地结果）。P2 / P3 章节全部关闭 |
 | **M9**（P6 异步 AOP） | ✅ 已完成 | 异步通知链（`AsyncAdviceChain` / `AsyncProceedingJoinPoint`）、`#[async_trait]` trait 代理、异步性配对静态校验（`E0034`）、签名 `use` 导入限定（见下方 M9 落地结果） |
+| **M10**（P7 工程与生态收尾） | 📋 规划 | 分支收敛、Dashboard wiring 视图、`AdviceInfo` async 标注、代理编译级集成测试、AOP 跨 crate（设计先行）、`serde_yaml` 依赖健康、use 冲突警告、生态延伸项备查；**CI 暂缓**（见 §4 P7） |
 
 M9 的落地结果（供后续对照）：
 
@@ -582,7 +583,7 @@ P2（配置体系）与 P3（可观测性）章节的三个遗留小项一次收
 
 **验收汇总**：三项各自带 feature/集成测试；全程回归 `cargo test --workspace`、示例重新生成零 diff、`cargo clippy --workspace --all-targets` 无警告；P2 / P3 章节在计划表中全部关闭。
 
-**M9 候选（不进本期）**：~~异步 AOP~~ 已排期为 M9（见 §4 P6 设计文档）。生态延伸项（gRPC starter、Dashboard SSE 事件流、WebSocket、每请求 scope、`/metrics`）按需单独立项，不进主干计划。
+**M9 候选（不进本期）**：~~异步 AOP~~ 已排期为 M9 并完成（见 §4 P6）。生态延伸项与工程收尾项已归入 §4 P7（M10）备查；CI 建设明确暂缓。
 
 ---
 
@@ -623,6 +624,62 @@ M7 落地后主干剩余的最大能力缺口：AOP 仅支持同步 trait 方法
 
 ---
 
+### P7：工程与生态收尾（M10）
+
+M1–M9 主干计划全部关闭后的收尾阶段。条目互相独立，多为 S/M 级；**CI 暂不建设**（明确排除项）。除 P7-5（需先出设计文档）外均可直接排期；生态延伸项（P7-8）仍按需单独立项。
+
+#### P7-1 分支地图收敛（S，chore）
+
+- 现状：master 停在早期（`1ef7945 spring-rust user interface`），九个里程碑的成果分散在 m1–m9 分支上；远程同样只有零散分支。
+- 方案：按里程碑顺序把 m9（含 m6/m8 历史）合并或快进到 master，删除已合并的本地与远程分支，README 不需要改动（分支地图只在 git 侧）。合并后以 master 为唯一主干，后续里程碑从 master 拉分支。
+- 验收：master 包含 M1–M9 全部成果并通过 `cargo test --workspace`；`git branch --merged` 后清理无遗留。
+
+#### P7-2 Dashboard wiring 视图（M）
+
+- 现状：M8 已提供 `GET /api/wiring`（全部决策）与 `/api/beans` 每条目的 `wiring` 摘要，但控制台 HTML（`dashboard/index.html`）没有对应视图，运行期回答"为什么选中这个 Bean"只能靠 curl。
+- 方案：控制台新增"装配决策"面板：左侧 Bean 列表选中后展示该 Bean 的注入点表格（owner / site / requested / candidates / selected / reason），另有全局决策列表视图；数据全部来自现有 API，不新增后端端点。`crates/spring-core/tests/dashboard.rs` 已覆盖 API，前端为纯静态 HTML/JS。
+- 涉及文件：`crates/spring-core/src/dashboard/index.html`。
+- 验收：控制台可见每个 Bean 的候选集与选择原因，与 `--report` 产物一致；`/api/wiring` 未启用 wiring 的 Bean 显示空态。
+
+#### P7-3 `AdviceInfo` 标注 async（S）
+
+- 现状：`AdviceInfo { kind, method, pointcut, order }` 不含异步性，Dashboard 切面视图与 beans.json 无法区分同步/异步通知（M9 之后两者语义不同：走不同的通知链）。
+- 方案：`AdviceInfo` 增加 `is_async: bool`（serde 默认字段，保持旧消费者兼容）；`emit.rs` 的 advice_metadata 处从 `advice.is_async` 填充。随字段变更全部示例重新生成。
+- 涉及文件：`crates/spring-core/src/bean.rs`、`crates/spring-codegen/src/emit.rs`、`dashboard.rs`（aspects 视图）。
+- 验收：codegen 测试断言 `AdviceInfo { is_async: true }` 出现在异步通知的定义里；Dashboard `/api/aspects` 显示 async 标记；示例重新生成零意外 diff。
+
+#### P7-4 代理产物的编译级集成测试（M）
+
+- 现状：codegen 测试只断言生成代码的 token 文本；AOP 代理（同步与异步）能否编译、行为是否正确，目前靠手工跑 hello-spring / web-demo 冒烟。生成的代理无法在 `spring-core` 测试内手工构造（工厂与代理类型都是生成物），存在回归盲区。
+- 方案：新增集成测试（如 `crates/spring-codegen/tests/compile_proxy.rs` 或独立 fixture crate）：用 `project()` 写入一组覆盖面固定的源码（同步 around、异步 around、E0034 拒绝、`#[bean]`、`Lazy<T>`、集合注入），运行 `cargo spring generate` 后对该 fixture 执行 `cargo check`（fixture 复用 workspace 的 `spring` path 依赖），断言编译成功；错误类 fixture 断言 `cargo spring check` 的诊断码。作为普通 `#[test]` 运行（依赖本机 toolchain，与现有 `cargo spring` CLI 测试同一前提）。
+- 验收：CI/本地一条命令覆盖"生成 → 可编译"；异步代理签名限定（`Duration` 类外部类型）有回归用例；测试耗时控制在可接受范围（单 fixture、`cargo check` 增量）。
+
+#### P7-5 AOP 跨 crate 代理（L，设计文档先行）
+
+- 现状：AOP 只匹配**本地 trait**；应用 aspect 无法织入库导出的 Bean（库必须自己生成代理），README 已声明该取舍。随着 greeting-lib 这类库场景增多，"应用侧统一追加日志/计量"成为真实需求。
+- 方案方向（动手前先出设计文档）：`beans.json` 为导出 Bean 携带 trait 方法签名元数据（方法名、参数名、`SpringResult<T>` 内型、async 标记），应用的 `plan_aop` 允许 imported trait 参与匹配，代理仍在**库 crate 生成**（保证代理类型可见性与生命周期），应用侧通过 beans.json 声明"库 Bean + 应用通知"的组合装配。涉及 `imports.rs`（元数据 schema 扩展，schema 版本号推进）、`resolve.rs`（imported trait 匹配）、`cargo-spring`（跨 crate 生成顺序）。
+- 验收：设计文档评审后再定；最小切片是"应用通知 + 库 Bean"在单一 workspace 内可生成、可编译、行为与本地 AOP 一致。
+
+#### P7-6 `serde_yaml` 依赖健康（S）
+
+- 现状：P5-2 选用的 `serde_yaml 0.9` 上游已归档（maintenance mode），功能完整、短期无风险，但长期应避免滞留。
+- 方案：README「配置」章节标注现状；评估迁移到维护中的 `serde-yaml-ng`（API 兼容分叉）或 `serde_yml`。由于 YAML 是 feature 门控（`spring = { features = ["yaml"] }`）且只在 `yaml_to_json` 一个函数触达，替换成本被隔离在一处 + Cargo.toml。
+- 涉及文件：`Cargo.toml`、`crates/spring-core/Cargo.toml`、`crates/spring-core/src/config.rs`、`README.md`。
+- 验收：替换后 `--features yaml` 全量测试通过，分层覆盖测试行为不变；不替换则 README 有明确标注。
+
+#### P7-7 `use` 导入限定的冲突警告（S）
+
+- 现状：M9 的签名限定按"framework > 本地类型 > use 导入"优先级合并，`use` 导入跨文件同名时先到先得、glob / `super::` 不展开。冲突时生成的路径可能取自另一文件的同名导入（当前手工场景未触达，属潜在边界）。
+- 方案：`collect_use_imports` 遇到同名不同路径时记录冲突，resolve 末尾输出 `W0202`（"name `X` imported from two paths; generated signatures use the first, qualify the type explicitly to override"），不做静默歧义。
+- 涉及文件：`crates/spring-codegen/src/ast.rs`、`resolve.rs`。
+- 验收：codegen 测试——两文件同名导入触发 W0202；显式全路径写法不受影响。
+
+#### P7-8 生态延伸项（按需立项，不排期）
+
+维持原计划定位，列出备忘，每个动手前先出独立设计：gRPC starter、Dashboard SSE 事件流（`/api/events` 流式化）、WebSocket 支持、每请求 scope（prototype 请求级缓存）、`/metrics` 端点（对接 Prometheus 文本格式）。另有两项**需求拉动**的评估注记：同步 advice 桥接 async 方法的 `block_in_place` 方案（见 P6 的 E0034 取舍，仅在真实需求出现时评估）；`AsyncMiddleware` 之外的异步 Server/Runner Bean `#[bean(server)]` 导出（M6 起挂账）。
+
+---
+
 ## 5. 明确不跟进的部分
 
 | 项 | 理由 |
@@ -650,6 +707,7 @@ M7 落地后主干剩余的最大能力缺口：AOP 仅支持同步 trait 方法
 | M7 | P4-1 ~ P4-7（收编 P1-2、P2-4 日志） | ✅ 异步收尾与 Web 生产化：AsyncMiddleware、lifecycle trait object 导出、drain 超时预算、`ErrorEncoder`、流式响应、请求上下文、async 测试工具、`Lazy<T>`、tracing 日志 |
 | M8 | P5-1 ~ P5-3（关闭 P3-2） | ✅ 配置与可观测性收尾：结构化事件字段与 `/api/wiring`、YAML 配置（feature 门控）、`spring.profiles.active` 自动驱动；完成后 P2/P3 全部关闭 |
 | M9 | P6 异步 AOP | ✅ 异步通知链与 `#[async_trait]` trait 代理（见 §4 P6 设计文档与 M9 落地结果） |
+| M10 | P7 工程与生态收尾 | 分支收敛、wiring 视图、编译级测试、跨 crate AOP（设计先行）、依赖健康等，CI 暂缓（见 §4 P7） |
 
 **关键耦合点**：P2-1 的条件裁剪必须插在 `refresh` 之前，而 P0-3 的 Ready 屏障要求 refresh 之后才开放端口。因此建议 P0 阶段就把 `start()` 重排成显式阶段机，后续 P2-1 只是向 `resolve` 阶段插入一步，不必再改主流程。
 
