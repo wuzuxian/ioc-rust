@@ -7,7 +7,8 @@ license.workspace = true
 
 [dependencies]
 spring = { path = "../../crates/spring" }
-spring-grpc = { path = "../../crates/spring-grpc" }
+# `health` / `reflection` enable the optional server surfaces.
+spring-grpc = { path = "../../crates/spring-grpc", features = ["health", "reflection"] }
 tonic.workspace = true
 tonic-prost.workspace = true
 prost.workspace = true
@@ -17,3 +18,9 @@ tokio-stream.workspace = true
 
 [build-dependencies]
 tonic-prost-build.workspace = true
+
+[dev-dependencies]
+# Surface smoke drives the health/reflection clients.
+tonic-health.workspace = true
+tonic-reflection.workspace = true
+futures-util.workspace = true

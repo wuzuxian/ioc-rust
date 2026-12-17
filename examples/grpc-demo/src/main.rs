@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use spring::prelude::*;
-use spring_grpc::{GrpcServer, GrpcServerProperties};
+use spring_grpc::{GrpcOptions, GrpcServer, GrpcServerProperties};
 
 pub mod pb;
 
@@ -80,13 +80,22 @@ impl Greeter for GreeterImpl {
 }
 
 /// The server factory: proto types stay in the application, the framework
-/// gets a plain `AsyncServer`.
+/// gets a plain `AsyncServer`. The transport and surface knobs are `#[value]`
+/// fields, so they bind through the same configuration channel as every
+/// other bean; [`GrpcServerProperties`] offers the whole struct when an
+/// application prefers binding it in one go.
 #[configuration]
 pub(crate) struct GrpcConfig {
     #[value("spring.grpc.server.addr", default = ":50051")]
     pub(crate) addr: String,
     #[value("spring.grpc.server.drain-timeout-ms", default = 500)]
     pub(crate) drain_timeout_ms: u64,
+    #[value("spring.grpc.server.timeout-ms", default = 5000)]
+    pub(crate) timeout_ms: u64,
+    #[value("spring.grpc.server.health", default = true)]
+    pub(crate) health: bool,
+    #[value("spring.grpc.server.reflection", default = true)]
+    pub(crate) reflection: bool,
 }
 
 impl GrpcConfig {
@@ -100,11 +109,28 @@ impl GrpcConfig {
         &self,
         greeter: Arc<GreeterImpl>,
     ) -> SpringResult<Arc<dyn AsyncServer>> {
+        // Reflection needs the demo's own descriptors to describe
+        // `greeter.Greeter`; `build.rs` emits them next to the generated code.
+        let descriptors: Option<&'static [u8]> = if self.reflection {
+            Some(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/greeter_descriptor.bin"
+            )))
+        } else {
+            None
+        };
         Ok(Arc::new(
             GrpcServer::builder(&self.addr)?
                 // `from_arc` shares the container-held singleton with tonic
                 // instead of moving it into the generated wrapper.
                 .add_service(GreeterServer::from_arc(greeter))
+                .options(GrpcOptions {
+                    request_timeout: Some(Duration::from_millis(self.timeout_ms)),
+                    health: self.health,
+                    reflection: self.reflection,
+                    reflection_descriptors: descriptors,
+                    ..GrpcOptions::default()
+                })
                 .drain_timeout(Duration::from_millis(self.drain_timeout_ms))
                 .build()?,
         ))

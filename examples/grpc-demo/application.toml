@@ -1,6 +1,9 @@
 [spring.grpc.server]
 addr = ":50051"
 drain-timeout-ms = 500
-[spring.dashboard]
-enabled = true
-port = 9080
+timeout-ms = 5000
+keepalive-interval-ms = 20000
+# Health and reflection need the spring-grpc `health` / `reflection` features
+# (see Cargo.toml); they are reported SERVING once the ready barrier opens.
+health = true
+reflection = true

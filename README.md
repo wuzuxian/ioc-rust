@@ -700,8 +700,12 @@ impl GrpcConfig {
 ```
 
 - 生命周期与 HTTP starter 相同：构造期同步 bind（端口冲突快速失败）→ Ready 屏障后才放流量 → 关停 cancel → drain 预算到期放弃 serve future。
-- 配置键：`spring.grpc.server.{addr, enabled, drain-timeout-ms}`，见 `GrpcServerProperties`；`enabled=false` 用 `#[conditional]` 裁 Bean。
-- 边界：tonic 服务 trait 是生成物（非本地 trait），**不参与 AOP**；流式 RPC 由 tonic 在自身传输内完成，框架只负责启停。依赖隔离：不接入的应用零 tonic 依赖（`cargo tree` 核对）。
+- 配置键：`spring.grpc.server.{addr, enabled, drain-timeout-ms}` 与传输调参 `timeout-ms`（每请求超时）、`keepalive-interval-ms` / `keepalive-timeout-ms`、`max-concurrent-streams`，见 `GrpcServerProperties`；`enabled=false` 用 `#[conditional]` 裁 Bean。
+- 可选接口面（分别需 `spring-grpc` 的 `health` / `reflection` feature，默认关）：
+  - `health = true`：挂 `grpc.health.v1.Health`，Ready 屏障打开时对整体与每个注册服务报 SERVING，drain 开始时改 NOT_SERVING。
+  - `reflection = true`：挂服务器反射（grpcurl 可免 proto 探查）；`GrpcOptions::reflection_descriptors` 接收 `build.rs` 里 `.file_descriptor_set_path(...)` 产出的编码 `FileDescriptorSet`，用以描述应用自身的 proto。
+  - 请求了某个接口面却未开对应 feature，`build()` 报带 cargo 片段的指引错误，而非静默丢弃。
+- 边界：tonic 服务 trait 是生成物（非本地 trait），**不参与 AOP**；流式 RPC 由 tonic 在自身传输内完成，框架只负责启停。依赖隔离：不接入的应用零 tonic 依赖（`cargo tree` 核对），health/reflection 亦只在启用 feature 时进树。
 
 ### 用 `#[tokio::test]` 验证异步 Bean
 

@@ -25,15 +25,54 @@ use tonic::transport::Server;
 /// web adapter.
 const STOP_POLL: Duration = Duration::from_millis(200);
 
+/// Tunables applied to the tonic transport builder. All optional: absent
+/// values keep tonic's defaults, so the starter stays out of the way.
+#[derive(Clone, Debug, Default)]
+pub struct GrpcOptions {
+    /// Per-request timeout (tonic's `Server::timeout`); requests exceeding it
+    /// fail with `DEADLINE_EXCEEDED`.
+    pub request_timeout: Option<Duration>,
+    /// HTTP/2 keepalive ping interval (tonic's
+    /// `http2_keepalive_interval`); pairs with
+    /// [`GrpcOptions::keepalive_timeout`].
+    pub keepalive_interval: Option<Duration>,
+    /// How long to wait for a keepalive ping acknowledgement before closing
+    /// the connection (tonic's `http2_keepalive_timeout`).
+    pub keepalive_timeout: Option<Duration>,
+    /// Maximum concurrent streams per HTTP/2 connection (tonic's
+    /// `max_concurrent_streams`).
+    pub max_concurrent_streams: Option<u32>,
+    /// Enable the gRPC health service (`grpc.health.v1.Health`). Requires the
+    /// `health` feature; a no-op with a build-time error otherwise.
+    pub health: bool,
+    /// Enable server reflection (`grpc.reflection.v1.ServerReflection`) so
+    /// tools like grpcurl discover services without the proto files.
+    /// Requires the `reflection` feature. Reflection only knows the services
+    /// whose descriptors it is given: pass the encoded `FileDescriptorSet`
+    /// (tonic-prost-build emits one when configured with
+    /// `.file_descriptor_set_path(...)`) via
+    /// [`GrpcOptions::reflection_descriptors`].
+    pub reflection: bool,
+    /// Encoded `FileDescriptorSet` bytes backing reflection. Without them
+    /// reflection still serves (and lists) its own service, but cannot
+    /// describe the application's.
+    pub reflection_descriptors: Option<&'static [u8]>,
+}
+
 /// Serves tonic services with the framework lifecycle. Build through
 /// [`GrpcServer::builder`]; services are registered with
 /// [`GrpcServerBuilder::add_service`].
 pub struct GrpcServer {
     listener: Mutex<Option<std::net::TcpListener>>,
     addr: SocketAddr,
-    /// Services accumulated onto the tonic router at build time. `None` is
-    /// rejected by [`GrpcServerBuilder::build`].
-    router: Option<Router>,
+    /// The fully assembled tonic router (transport tunables and surfaces
+    /// already applied). Built once in `build`, cloned per `run`.
+    router: Router,
+    /// Names of the application's services; the health reporter reports
+    /// each as SERVING once the ready barrier opens.
+    service_names: Vec<String>,
+    #[cfg(feature = "health")]
+    health: Option<tonic_health::server::HealthReporter>,
     shutdown: Arc<AtomicBool>,
     drain_timeout: Option<Duration>,
 }
@@ -68,11 +107,51 @@ impl GrpcServer {
 }
 
 /// Incremental builder for [`GrpcServer`].
+///
+/// Services are collected as boxed tower services rather than registered on
+/// the tonic router immediately: transport tunables (`Server::timeout`,
+/// keepalive, …) only exist on the `Server` builder, and adding a service
+/// turns it into a `Router` without reaching back to the transport. So the
+/// builder defers all registration to `build`, where the configured
+/// `Server` finally takes the stage with every surface attached.
 pub struct GrpcServerBuilder {
     listener: std::net::TcpListener,
     addr: SocketAddr,
-    router: Option<Router>,
+    /// Services in registration order, applied at `build`.
+    services: Vec<Box<dyn DeferredService>>,
+    options: GrpcOptions,
+    service_names: Vec<String>,
     drain_timeout: Option<Duration>,
+}
+
+/// One deferred service registration.
+///
+/// tonic's `Server::add_service` yields a `Router` and later services chain
+/// onto that router; transport tunables only exist on the `Server`. Since
+/// the builder accepts services in any order but tunables arrive separately,
+/// registrations are deferred to `build`, where the configured `Server` is
+/// final. This trait is the type-erased form of that deferral.
+trait DeferredService: Send + Sync {
+    fn register(&self, server: &Server, router: Option<Router>) -> Router;
+}
+
+impl<S> DeferredService for S
+where
+    S: Service<http::Request<tonic::body::Body>, Error = std::convert::Infallible>
+        + NamedService
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+    S::Response: axum::response::IntoResponse,
+    S::Future: Send + 'static,
+{
+    fn register(&self, server: &Server, router: Option<Router>) -> Router {
+        match router {
+            Some(router) => router.add_service(self.clone()),
+            None => server.clone().add_service(self.clone()),
+        }
+    }
 }
 
 impl GrpcServerBuilder {
@@ -103,9 +182,19 @@ impl GrpcServerBuilder {
         Ok(Self {
             listener,
             addr: resolved,
-            router: None,
+            services: Vec::new(),
+            options: GrpcOptions::default(),
+            service_names: Vec::new(),
             drain_timeout: None,
         })
+    }
+
+    /// Applies transport tunables (request timeout, keepalive, stream
+    /// limits) and the optional health/reflection surfaces. Chain in any
+    /// position; the builder defers application to `build`.
+    pub fn options(mut self, options: GrpcOptions) -> Self {
+        self.options = options;
+        self
     }
 
     /// Registers one tonic service (e.g.
@@ -125,10 +214,10 @@ impl GrpcServerBuilder {
         S::Response: axum::response::IntoResponse,
         S::Future: Send + 'static,
     {
-        self.router = Some(match self.router.take() {
-            Some(router) => router.add_service(service),
-            None => Server::builder().add_service(service),
-        });
+        self.service_names.push(S::NAME.to_string());
+        // Deferred registration: the configured `Server` is only final at
+        // `build`, and a `Router` cannot carry transport tunables back.
+        self.services.push(Box::new(service));
         self
     }
 
@@ -141,19 +230,103 @@ impl GrpcServerBuilder {
         self
     }
 
-    /// Finishes construction. Fails when no service was registered — an
-    /// empty gRPC server would only ever hold the port.
+    /// Finishes construction: applies transport tunables, attaches the optional
+    /// health/reflection surfaces, then registers the collected services. Fails
+    /// when no service was registered — an empty gRPC server would only ever
+    /// hold the port — and when a feature-gated surface (health/reflection) is
+    /// requested without its cargo feature.
     pub fn build(self) -> SpringResult<GrpcServer> {
-        if self.router.is_none() {
+        if self.services.is_empty() {
             return Err(SpringError::Server {
                 name: "grpc".to_string(),
                 message: "no gRPC service registered; call `add_service` at least once".to_string(),
             });
         }
+        #[cfg(not(feature = "health"))]
+        if self.options.health {
+            return Err(SpringError::Server {
+                name: "grpc".to_string(),
+                message: "health checking was requested but spring-grpc was built without its \
+                          `health` feature; enable it with `spring-grpc = { features = [\"health\"] }`"
+                    .to_string(),
+            });
+        }
+        #[cfg(not(feature = "reflection"))]
+        if self.options.reflection {
+            return Err(SpringError::Server {
+                name: "grpc".to_string(),
+                message: "server reflection was requested but spring-grpc was built without its \
+                          `reflection` feature; enable it with \
+                          `spring-grpc = { features = [\"reflection\"] }`"
+                    .to_string(),
+            });
+        }
+
+        // Transport tunables first: they live on the `Server` builder, which
+        // the first `add_service` converts into the router.
+        let mut server = Server::builder();
+        if let Some(timeout) = self.options.request_timeout {
+            server = server.timeout(timeout);
+        }
+        if let Some(interval) = self.options.keepalive_interval {
+            server = server.http2_keepalive_interval(Some(interval));
+        }
+        if let Some(timeout) = self.options.keepalive_timeout {
+            server = server.http2_keepalive_timeout(Some(timeout));
+        }
+        if let Some(max_streams) = self.options.max_concurrent_streams {
+            server = server.max_concurrent_streams(Some(max_streams));
+        }
+
+        // Surfaces come first so their names are part of the server's
+        // service set, then the application's services in call order.
+        let mut router: Option<Router> = None;
+
+        #[cfg(feature = "health")]
+        let health = if self.options.health {
+            let (reporter, service) = tonic_health::server::health_reporter();
+            router = Some(match router.take() {
+                Some(router) => router.add_service(service),
+                None => server.clone().add_service(service),
+            });
+            Some(reporter)
+        } else {
+            None
+        };
+
+        #[cfg(feature = "reflection")]
+        if self.options.reflection {
+            let mut builder = tonic_reflection::server::Builder::configure();
+            if let Some(descriptors) = self.options.reflection_descriptors {
+                builder = builder.register_encoded_file_descriptor_set(descriptors);
+            }
+            // Advertise the registered services by name so reflection lists
+            // them even without their descriptor sets.
+            for name in &self.service_names {
+                builder = builder.with_service_name(name.clone());
+            }
+            let reflection = builder.build_v1().map_err(|error| SpringError::Server {
+                name: "grpc".to_string(),
+                message: format!("cannot build the reflection service: {error}"),
+            })?;
+            router = Some(match router.take() {
+                Some(router) => router.add_service(reflection),
+                None => server.clone().add_service(reflection),
+            });
+        }
+
+        for service in &self.services {
+            router = Some(service.register(&server, router.take()));
+        }
+        let router = router.expect("at least one service is registered");
+
         Ok(GrpcServer {
             listener: Mutex::new(Some(self.listener)),
             addr: self.addr,
-            router: self.router,
+            router,
+            service_names: self.service_names,
+            #[cfg(feature = "health")]
+            health,
             shutdown: Arc::new(AtomicBool::new(false)),
             drain_timeout: self.drain_timeout,
         })
@@ -196,11 +369,23 @@ impl AsyncServer for GrpcServer {
                 message: format!("cannot register listener with the runtime: {error}"),
             })?;
 
-        let router = self
-            .router
-            .clone()
-            .expect("build() rejects servers without services");
+        let router = self.router.clone();
         let incoming = TcpListenerStream::new(tokio_listener);
+
+        // Health reports SERVING for every service from the moment the barrier
+        // opens, and NOT_SERVING once drain starts — the readiness semantics
+        // orchestrators poll for.
+        #[cfg(feature = "health")]
+        if let Some(reporter) = &self.health {
+            reporter
+                .set_service_status("", tonic_health::ServingStatus::Serving)
+                .await;
+            for name in &self.service_names {
+                reporter
+                    .set_service_status(name.as_str(), tonic_health::ServingStatus::Serving)
+                    .await;
+            }
+        }
 
         // Completes when graceful drain starts; a `watch` lets the serve
         // future start the drain budget countdown at the same moment.
@@ -228,7 +413,7 @@ impl AsyncServer for GrpcServer {
         // adapter.
         let budget = self.drain_timeout;
         let mut drain_watch = drain_watch;
-        tokio::select! {
+        let outcome = tokio::select! {
             result = router.serve_with_incoming_shutdown(incoming, shutdown_future) => {
                 result.map_err(|error| SpringError::Server {
                     name: "grpc".to_string(),
@@ -247,7 +432,20 @@ impl AsyncServer for GrpcServer {
                     std::future::pending::<()>().await;
                 }
             } => Ok(()),
+        };
+
+        #[cfg(feature = "health")]
+        if let Some(reporter) = &self.health {
+            for name in &self.service_names {
+                reporter
+                    .set_service_status(name.as_str(), tonic_health::ServingStatus::NotServing)
+                    .await;
+            }
+            reporter
+                .set_service_status("", tonic_health::ServingStatus::NotServing)
+                .await;
         }
+        outcome
     }
 }
 

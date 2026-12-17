@@ -74,4 +74,4 @@ pub mod props;
 pub mod server;
 
 pub use props::GrpcServerProperties;
-pub use server::{GrpcServer, GrpcServerBuilder};
+pub use server::{GrpcOptions, GrpcServer, GrpcServerBuilder};

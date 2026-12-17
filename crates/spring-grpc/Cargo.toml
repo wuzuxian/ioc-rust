@@ -19,11 +19,26 @@ tokio-stream.workspace = true
 # `GrpcServerBuilder::add_service`; tonic's `router` feature already brings
 # axum (same major version) into the tree, so this adds no new crates.
 axum = { workspace = true, default-features = false }
+# Optional server surfaces: health/reflection are feature-gated so default
+# builds carry only tonic itself.
+tonic-health = { workspace = true, optional = true }
+tonic-reflection = { workspace = true, optional = true }
+
+[features]
+# gRPC health checking (`grpc.health.v1.Health`); reports SERVING for every
+# registered service once the server starts and NOT_SERVING during drain.
+health = ["dep:tonic-health"]
+# Server reflection (`grpc.reflection.v1.ServerReflection`), so tools like
+# grpcurl can discover services without the .proto files.
+reflection = ["dep:tonic-reflection"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros"] }
 tonic-prost.workspace = true
 serde_json.workspace = true
+# Surface tests drive the health/reflection services through their clients.
+tonic-health.workspace = true
+tonic-reflection.workspace = true
 
 [build-dependencies]
 tonic-prost-build.workspace = true

@@ -118,7 +118,7 @@ impl ChatController {
 - 需要 `spring-web-axum = { features = ["ws"] }`；默认构建零新增依赖，未开却含 WS 路由会启动期报指引错误。
 - 中间件只包握手（短路即拒绝升级）；子协议用 `RouteDef::ws(..).with_subprotocols(..)` 或握手中间件在 101 上写 `sec-websocket-protocol`。
 - 长连接关停：handler 注入 `Arc<AppContext>`（内置 `appContext`），`select!` `ctx.cancelled_async()`；适配器 drain 预算兜底。
-- gRPC：`GrpcServer::builder(addr)?.add_service(Svc::from_arc(bean)).drain_timeout(d).build()?`，在 `#[configuration]` 的 `#[bean(server)]` 里返回 `Arc<dyn AsyncServer>`；proto 由应用 `build.rs`（tonic-prost-build）编译；配置键 `spring.grpc.server.{addr,enabled,drain-timeout-ms}`。
+- gRPC：`GrpcServer::builder(addr)?.add_service(Svc::from_arc(bean)).options(GrpcOptions{..}).drain_timeout(d).build()?`，在 `#[configuration]` 的 `#[bean(server)]` 里返回 `Arc<dyn AsyncServer>`；proto 由应用 `build.rs`（tonic-prost-build）编译；配置键 `spring.grpc.server.{addr,enabled,drain-timeout-ms,timeout-ms,keepalive-interval-ms,keepalive-timeout-ms,max-concurrent-streams,health,reflection}`。`health`/`reflection` 需 crate feature（默认关），未开却请求 → `build()` 报指引错误；reflection 描述应用自身 proto 需在 `build.rs` 加 `.file_descriptor_set_path(...)` 并传 `GrpcOptions::reflection_descriptors`。tonic 服务 trait 不参与 AOP。
 
 ## 条件装配
 
@@ -200,7 +200,7 @@ cargo spring generate --manifest-path examples/hello-spring/Cargo.toml --report 
 | 扫描 / 解析 / 生成 | `crates/spring-codegen/src/{ast,resolve,emit,report,metadata,imports,pointcut}.rs` |
 | WebSocket 中立会话协议 / 路由 | `crates/spring-web/src/ws.rs`、`route.rs`（`RouteKind`、`RouteDef::ws`、握手 sentinel） |
 | WebSocket axum 适配（`ws` feature） | `crates/spring-web-axum/src/ws.rs`、`server.rs::serve_ws_route` |
-| gRPC starter | `crates/spring-grpc/src/{server,props}.rs`（`GrpcServer` + `GrpcServerProperties`） |
+| gRPC starter | `crates/spring-grpc/src/{server,props}.rs`（`GrpcServer` + `GrpcOptions` + `GrpcServerProperties`） |
 | CLI | `crates/cargo-spring/src/main.rs` |
 | 门面（用户只依赖它） | `crates/spring/src/lib.rs` |
 | 示例 | `examples/hello-spring`（应用）、`examples/greeting-lib`（导出 Bean 的库）、`examples/web-demo`（HTTP + `/ws/chat`）、`examples/grpc-demo`（proto-first gRPC） |

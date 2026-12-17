@@ -56,7 +56,10 @@
       "accessor": "generated::get_grpc_config",
       "config_keys": [
         "spring.grpc.server.addr",
-        "spring.grpc.server.drain-timeout-ms"
+        "spring.grpc.server.drain-timeout-ms",
+        "spring.grpc.server.timeout-ms",
+        "spring.grpc.server.health",
+        "spring.grpc.server.reflection"
       ],
       "dependencies": [],
       "effective_path": "GrpcConfig",
@@ -67,7 +70,7 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/main.rs:85:19",
+      "source": "src/main.rs:88:19",
       "struct_name": "GrpcConfig",
       "traits": [],
       "type_path": "GrpcConfig"
@@ -84,7 +87,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/main.rs:117:12",
+      "source": "src/main.rs:143:12",
       "struct_name": "StartupReport",
       "traits": [],
       "type_path": "StartupReport"
@@ -122,7 +125,7 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/main.rs:99:19",
+      "source": "src/main.rs:108:19",
       "struct_name": "AsyncServer",
       "traits": [],
       "type_path": "spring::AsyncServer",

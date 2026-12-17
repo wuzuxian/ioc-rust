@@ -47,6 +47,15 @@ fn __spring_factory_2(
         drain_timeout_ms: ctx
             .config()
             .get_or_json::<u64>("spring.grpc.server.drain-timeout-ms", "500")?,
+        timeout_ms: ctx
+            .config()
+            .get_or_json::<u64>("spring.grpc.server.timeout-ms", "5000")?,
+        health: ctx
+            .config()
+            .get_or_json::<bool>("spring.grpc.server.health", "true")?,
+        reflection: ctx
+            .config()
+            .get_or_json::<bool>("spring.grpc.server.reflection", "true")?,
     };
     let __spring_instance: std::sync::Arc<dyn std::any::Any + Send + Sync> =
         std::sync::Arc::new(__spring_bean);
@@ -150,10 +159,13 @@ pub fn __spring_definition_2() -> ::spring::BeanDefinition {
         .primary(false)
         .order(2i32)
         .type_id(std::any::TypeId::of::<crate::GrpcConfig>())
-        .source("src/main.rs", 85u32);
+        .source("src/main.rs", 88u32);
     let builder = builder.config_keys([
         "spring.grpc.server.addr",
         "spring.grpc.server.drain-timeout-ms",
+        "spring.grpc.server.timeout-ms",
+        "spring.grpc.server.health",
+        "spring.grpc.server.reflection",
     ]);
     builder.factory(__spring_factory_2).build()
 }
@@ -167,7 +179,7 @@ pub fn __spring_definition_3() -> ::spring::BeanDefinition {
         .primary(false)
         .order(3i32)
         .type_id(std::any::TypeId::of::<crate::StartupReport>())
-        .source("src/main.rs", 117u32);
+        .source("src/main.rs", 143u32);
     let builder = builder.runner(__spring_runner_3);
     builder.factory(__spring_factory_3).build()
 }
@@ -183,7 +195,7 @@ pub fn __spring_definition_4() -> ::spring::BeanDefinition {
         .type_id(std::any::TypeId::of::<
             std::sync::Arc<dyn ::spring::AsyncServer>,
         >())
-        .source("src/main.rs", 99u32);
+        .source("src/main.rs", 108u32);
     let builder = builder.dependencies(["greeterService", "grpcConfig"]);
     let builder = builder.wiring(vec![::spring::WiringInfo {
         owner: "grpcServer".to_string(),
