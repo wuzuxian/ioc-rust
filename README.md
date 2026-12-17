@@ -660,7 +660,7 @@ impl ChatController {
 ```
 
 - 适配器开关：`spring-web-axum = { features = ["ws"] }`（默认关，默认构建零新增依赖）。未启用而路由表含 WS 路由 → 启动期报带 cargo 片段的指引错误，不静默跳过。
-- 语义：handler 返回即会话结束；`session.recv()` 返回 `None` = 对端已关闭。`WsMessage` 为 `Text` / `Binary` / `Ping` / `Pong` / `Close(Option<u16>)`。
+- 语义：handler 返回即会话结束；`session.recv()` 返回 `None` = 对端已关闭。`WsMessage` 为 `Text` / `Binary` / `Ping` / `Pong` / `Close(WsClose)`；`WsClose` 同时携带 `code` 与 `reason`（`WsClose::code(1001)` / `WsClose::with_reason(1001, "shutting down")`），适配器双向映射，超长 reason 按 RFC 6455 的 123 字节截断。
 - **中间件只作用于握手**：`Request -> Response` 语义成立（短路即拒绝升级），升级后的逐帧拦截不在此协议内。
 - 子协议与缓冲：注解直接声明 `#[ws("/ws/chat", subprotocols = "chat.v1", max_write_buffer_size = 262144)]`（或手写路由表用 `RouteDef::ws(..).with_subprotocols(..)`）；握手中间件也可在 `101` 响应上写 `sec-websocket-protocol` 作为第二条通道。`max_write_buffer_size` 必须大于 axum 内部 write buffer（128 KiB），否则适配器在启动期报错（不会等到首个连接才 panic）。
 - 关停是两层契约：长连接 handler 自行注入 `Arc<AppContext>` 并 `select!` `ctx.cancelled_async()`；适配器 drain 预算到期强制关连接兜底。`Arc<AppContext>` 可直接 `#[inject]`（内置 `appContext` Bean）。

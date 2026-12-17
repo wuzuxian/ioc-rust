@@ -26,16 +26,48 @@ use crate::http::Request;
 /// Control frames are surfaced to the handler: a received
 /// [`WsMessage::Close`] means the peer initiated the close handshake (the
 /// adapter answers it automatically); ping/pong are visible but adapters may
-/// answer pings themselves. `Close` carries only the status code — reason
-/// text is intentionally not part of the neutral protocol.
+/// answer pings themselves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WsMessage {
     Text(String),
     Binary(Vec<u8>),
     Ping(Vec<u8>),
     Pong(Vec<u8>),
-    /// `None` means a close frame without a status code.
-    Close(Option<u16>),
+    /// A close frame. The code and reason are each optional: a close with
+    /// neither is the bare form some peers send.
+    Close(WsClose),
+}
+
+/// The payload of a close frame: a status code and a human-readable reason,
+/// both independently optional. The reason is capped at 123 bytes by
+/// RFC 6455; adapters truncate longer values rather than failing the close.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WsClose {
+    pub code: Option<u16>,
+    pub reason: Option<String>,
+}
+
+impl WsClose {
+    /// A close with just a code and no reason — the common case.
+    pub fn code(code: u16) -> Self {
+        Self {
+            code: Some(code),
+            reason: None,
+        }
+    }
+
+    /// A close with a code and an explanatory reason.
+    pub fn with_reason(code: u16, reason: impl Into<String>) -> Self {
+        Self {
+            code: Some(code),
+            reason: Some(reason.into()),
+        }
+    }
+
+    /// The bare close frame: neither code nor reason.
+    pub fn empty() -> Self {
+        Self::default()
+    }
 }
 
 /// One upgraded WebSocket connection, seen from the handler side.
@@ -51,9 +83,9 @@ pub trait WsSession: Send {
 
     async fn send(&mut self, message: WsMessage) -> SpringResult<()>;
 
-    /// Sends a close frame; `code` defaults to a frame without a status.
-    /// The peer's acknowledgement (or session teardown) still ends `recv`.
-    async fn close(&mut self, code: Option<u16>) -> SpringResult<()>;
+    /// Sends a close frame carrying `close`. The peer's acknowledgement (or
+    /// session teardown) still ends `recv`.
+    async fn close(&mut self, close: WsClose) -> SpringResult<()>;
 }
 
 /// A WebSocket endpoint: called once after the HTTP upgrade succeeded,
@@ -122,8 +154,8 @@ mod tests {
             Ok(())
         }
 
-        async fn close(&mut self, code: Option<u16>) -> SpringResult<()> {
-            self.send(WsMessage::Close(code)).await
+        async fn close(&mut self, close: WsClose) -> SpringResult<()> {
+            self.send(WsMessage::Close(close)).await
         }
     }
 
@@ -159,7 +191,9 @@ mod tests {
             tx.send(WsMessage::Text("two".to_string())).await.unwrap();
             // A peer close frame ends the loop without an echo; dropping `tx`
             // afterwards makes the next `recv` return `None`.
-            tx.send(WsMessage::Close(Some(1000))).await.unwrap();
+            tx.send(WsMessage::Close(WsClose::code(1000)))
+                .await
+                .unwrap();
             drop(tx);
         };
         tokio::join!(handler.handle(session, request), drive)

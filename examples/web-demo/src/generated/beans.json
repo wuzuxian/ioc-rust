@@ -327,7 +327,7 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:447:19",
+      "source": "src/beans.rs:449:19",
       "struct_name": "WebConfig",
       "traits": [],
       "type_path": "beans::WebConfig"
@@ -344,7 +344,7 @@
       "public": false,
       "role": "configuration",
       "scope": "singleton",
-      "source": "src/beans.rs:478:19",
+      "source": "src/beans.rs:480:19",
       "struct_name": "AsyncConfig",
       "traits": [],
       "type_path": "beans::AsyncConfig"
@@ -361,7 +361,7 @@
       "public": true,
       "role": "service",
       "scope": "singleton",
-      "source": "src/beans.rs:495:12",
+      "source": "src/beans.rs:497:12",
       "struct_name": "WarmupTasks",
       "traits": [],
       "type_path": "beans::WarmupTasks"
@@ -419,7 +419,7 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:463:19",
+      "source": "src/beans.rs:465:19",
       "struct_name": "AxumWebServer",
       "traits": [],
       "type_path": "spring_web_axum::AxumWebServer",
@@ -464,7 +464,7 @@
       "public": false,
       "role": "component",
       "scope": "singleton",
-      "source": "src/beans.rs:484:25",
+      "source": "src/beans.rs:486:25",
       "struct_name": "RemoteClient",
       "traits": [],
       "type_path": "beans::RemoteClient"

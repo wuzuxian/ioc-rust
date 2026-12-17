@@ -547,7 +547,9 @@ mod tests {
         let ctx = AppContext::new();
         let waiter = ctx.clone();
         let handle = std::thread::spawn(move || waiter.wait_timeout(Duration::from_secs(5)));
-        std::thread::sleep(Duration::from_millis(20));
+        // Cancel immediately: whether the waiter is already parked or has not
+        // yet reached the condvar, both orders observe cancellation (the
+        // condvar check runs under the lock). No sleep-based race window.
         ctx.cancel();
         assert!(handle.join().unwrap());
     }
@@ -589,7 +591,9 @@ mod tests {
                 waiter.wait_timeout_async(Duration::from_secs(5)).await
             })
         });
-        std::thread::sleep(Duration::from_millis(20));
+        // Same reasoning as the condvar test: cancellation before or after
+        // the watcher subscribes is observed (the watch channel holds the
+        // latest value), so no sleep-based race window is needed.
         ctx.cancel();
         assert!(handle.join().unwrap());
     }

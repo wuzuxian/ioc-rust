@@ -217,7 +217,7 @@ cargo spring generate --manifest-path examples/hello-spring/Cargo.toml --report 
 - 循环依赖：构造期真环生成期报 `E0230`；`Lazy<T>` 注入边不进创建图，全 lazy 环由 refresh 末尾的填充步骤解开。
 - AOP 对本地 trait 生效，同步与 `#[async_trait]` 异步方法都支持（通知与方法异步性需一致，`E0034`）；`#[bean]` 产出的 Bean 不参与代理。跨 crate（库导出 Bean）织入已实现（schema 2 + 应用侧 `XxxAppProxy` 包装代理，链序：应用通知 → 库通知 → 目标；`E0312` schema 1 库、`E0313` 多 trait 库为边界诊断）——定位能力补齐，尽量少用，优先库自带 aspect 或本地 AOP；被通知的导入 Bean 只能按 trait 注入，其库侧 typed accessor 由应用侧同名访问器接管。
 - 异步：所有 async 逻辑跑在同一个共享 runtime 上；`#[bean]` 方法返回 trait object 仍不允许（`E0411`），async Server/Runner 需以 stereotype 结构体实现；`AsyncMiddleware`（异步中间件链）暂缺，同步中间件包 async handler 时走 `spawn_blocking` 桥。
-- WebSocket：`#[ws]` 只允许 `#[controller]` 的 `async fn`，签名 `(&self, Box<dyn WsSession>, Request) -> SpringResult<()>`；需要 `spring-web-axum` 的 `ws` feature（默认关）。中间件只作用于握手，不拦截逐帧；`Close` 只携带状态码（不带 reason 文本）；独立 WS 端口暂缺。WS handler 参与 AOP（走 controller 有效类型）。
+- WebSocket：`#[ws]` 只允许 `#[controller]` 的 `async fn`，签名 `(&self, Box<dyn WsSession>, Request) -> SpringResult<()>`；需要 `spring-web-axum` 的 `ws` feature（默认关）。中间件只作用于握手，不拦截逐帧；`WsMessage::Close` 带 `WsClose { code, reason }` 双向映射（reason 按 123 字节截断）；独立 WS 端口暂缺。WS handler 参与 AOP（走 controller 有效类型）。
 - gRPC：tonic 服务 trait 是生成物，不参与 AOP；proto 管线留在应用（`build.rs`）。`GrpcServer` 与 HTTP 服务器并行、各自端口；多服务用重复 `add_service`。
 - 条件没有 `expr:` 表达式引擎，用 `#[conditional]` 内置条件或 `FnCondition`。
 - YAML 配置需 `spring` 的 `yaml` feature（默认关）；日志可接 `tracing`（`tracing` feature 门控，EventBus 事件镜像并透传 wiring 字段）；装配决策已进运行时（`/api/wiring`、`BeanEvent.owner/candidates/selected`）。

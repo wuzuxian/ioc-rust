@@ -34,8 +34,10 @@ M12 的落地结果（供后续对照）：
 - **测试**：`spring-grpc`（4 单元 + 6 集成：unary、server-streaming、Ready 屏障、drain 预算切断挂起流、bind 冲突快速失败、空服务拒绝、`builder().runtime(handle)` 统一 runtime 适配器场景；`--features health,reflection` 下另有 4 项 surface 测试：health SERVING、reflection 发现 greeter、请求超时切断慢调用、正向构建；默认构建 3 项门控守卫：health/reflection 指引错误与空服务优先级）；`spring-web`（4 新：会话驱动、`RouteKind::Ws` + 101 sentinel、握手扩展转发、握手中间件短路无 tail）；codegen（10 新：WS 注册/报告、E0430/E0431/E0432 三例、sync 与签名错误 E0433 两例、内置 AppContext）；`spring-web-axum`（默认构建 1 项指引错误 + `ws` 构建 7 项集成：echo 文本/二进制、握手拒绝、断开传播、请求快照 params+headers、握手扩展到会话、子协议协商、开连接 drain 收口）；`grpc-demo` 端到端（容器构造 Bean → unary + streaming 往返 → 优雅关停；surface 冒烟：health + 用自身 descriptor 解析 `greeter.Greeter`）。
 - **P8-2 注解参数补齐（自我审查修复）**：初版 `#[ws]` 只接受 `middleware = "..."`，而 `RouteDef` 提供的 `subprotocols` / `max_write_buffer_size` 只能靠手写路由表设置——**走 codegen 的推荐路径反而用不了这些选项**。现 `parse_route_attr` 支持 `subprotocols = "p1,p2"` 与 `max_write_buffer_size = <bytes>`（`RouteSpec` 携带，注册处渲染 `.with_subprotocols(..)` / `.with_max_write_buffer_size(..)`）；HTTP 路由上写这两个参数报 `E0431`（不静默忽略），未知参数同样 `E0431`。
 - **WS 发送缓冲下界守卫**：真实冒烟抓到 axum 的 `max_write_buffer_size` 必须大于其内部 write buffer（默认 128 KiB），否则升级时**panic**（错误配置在首连接才炸）。适配器改为在 router 构建期（启动时）校验并报清晰错误（`AXUM_MIN_WS_WRITE_BUFFER` 常量），web-demo 的示例值改为 256 KiB。
-- **测试**：codegen 新增 3 项（WS 参数产物、HTTP 路由误用 E0431、未知参数 E0431）；`spring-web-axum` ws 集成增至 8 项（新增过小缓冲下界拒绝）。
-- 验证：`cargo test --workspace`（默认构建 250 项 + feature 门控测试，连跑两遍全绿）、`cargo fmt --all`、`cargo clippy --workspace --all-targets` 零警告；`cargo tree` 核对 `spring-grpc` 默认树零 tonic-health/tonic-reflection、web-demo/hello-spring 零 tonic；示例重新生成（web-demo 因新增 chat Bean/WS 路由有预期 diff，hello-spring 零 diff）。
+- **`WsClose`：结构化的关闭帧**：`WsMessage::Close` 从 `Option<u16>` 升级为 `WsClose { code, reason }`（`WsClose::code(..)` / `with_reason(..)` / `empty()`），`WsSession::close(close)` 同步调整；适配器双向映射 reason（RFC 6455 的 123 字节上限按字符边界截断，而非让整个关闭失败），web-demo 的关停关闭改为 `1001 "server shutting down"`。
+- **并发测试抖动修复（既有问题）**：`lifecycle` 两处「先 `sleep(20ms)` 再取消」改为立即取消——condvar 检查在锁内、watch 通道保留最新值，取消先于/后于等待都成立，不再留基于 sleep 的时间窗；重负载下连跑 10 遍 `spring-core --lib` 稳定。
+- **测试**：codegen 新增 3 项（WS 参数产物、HTTP 路由误用 E0431、未知参数 E0431）；`spring-web-axum` ws 集成增至 10 项（过小缓冲下界拒绝、双向 close reason 往返）。
+- 验证：`cargo test --workspace`（默认构建 251 项 + feature 门控测试，连跑三遍全绿）、`cargo fmt --all`、`cargo clippy --workspace --all-targets` 零警告；`cargo tree` 核对 `spring-grpc` 默认树零 tonic-health/tonic-reflection、web-demo/hello-spring 零 tonic；示例重新生成（web-demo 因新增 chat Bean/WS 路由有预期 diff，hello-spring 零 diff）。
 
 M11 的落地结果（供后续对照）：
 

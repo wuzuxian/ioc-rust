@@ -12,7 +12,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use spring::lifecycle::{AppContext, ReadySignal, Server};
 use spring::SpringResult;
-use spring_web::{ws_handler_fn, RouteDef, RouteTable, WsMessage};
+use spring_web::{ws_handler_fn, RouteDef, RouteTable, WsClose, WsMessage};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Starts an [`AxumWebServer`] on an ephemeral port on a dedicated thread
@@ -336,6 +336,97 @@ async fn too_small_write_buffer_bound_is_rejected_at_startup() {
         error.to_string().contains("max_write_buffer_size"),
         "the error names the offending setting: {error}"
     );
+}
+
+#[tokio::test]
+async fn close_reason_round_trips_in_both_directions() {
+    // The server closes with an explanatory reason; the client must read the
+    // code and the text, not just the code.
+    let handler = ws_handler_fn(
+        |mut session: Box<dyn spring_web::WsSession>, _request: spring_web::Request| async move {
+            session
+                .close(WsClose::with_reason(4001, "room is full"))
+                .await?;
+            Ok(())
+        },
+    );
+    let (port, ctx, server) = start_server(vec![RouteDef::ws("/ws/full", handler)], None).unwrap();
+
+    let (mut client, _response) = tokio_tungstenite::connect_async(ws_url(port, "/ws/full"))
+        .await
+        .expect("handshake succeeds");
+    let frame = loop {
+        match client
+            .next()
+            .await
+            .expect("a frame arrives")
+            .expect("clean")
+        {
+            Message::Close(frame) => break frame.expect("close frame carries a payload"),
+            _ => continue,
+        }
+    };
+    assert_eq!(u16::from(frame.code), 4001);
+    assert_eq!(frame.reason.as_str(), "room is full");
+
+    ctx.cancel();
+    server.stop().unwrap();
+}
+
+#[tokio::test]
+async fn peer_close_reason_reaches_the_handler() {
+    // The client closes with a reason; the handler observes code and text.
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let handler = {
+        let seen = seen.clone();
+        ws_handler_fn(
+            move |mut session: Box<dyn spring_web::WsSession>, _request: spring_web::Request| {
+                let seen = seen.clone();
+                async move {
+                    while let Some(frame) = session.recv().await {
+                        if let WsMessage::Close(close) = frame? {
+                            *seen.lock().unwrap() = Some(close);
+                            break;
+                        }
+                    }
+                    Ok(())
+                }
+            },
+        )
+    };
+    let (port, ctx, server) = start_server(vec![RouteDef::ws("/ws/bye", handler)], None).unwrap();
+
+    let (mut client, _response) = tokio_tungstenite::connect_async(ws_url(port, "/ws/bye"))
+        .await
+        .expect("handshake succeeds");
+    client
+        .close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+            code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Library(4100),
+            reason: "gone fishing".into(),
+        }))
+        .await
+        .expect("close sent");
+
+    let observed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if seen.lock().unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(observed.is_ok(), "handler observes the peer close");
+    let close = seen
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("close reached the handler");
+    assert_eq!(close.code, Some(4100));
+    assert_eq!(close.reason.as_deref(), Some("gone fishing"));
+
+    ctx.cancel();
+    server.stop().unwrap();
 }
 
 #[tokio::test]

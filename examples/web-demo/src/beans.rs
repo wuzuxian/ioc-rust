@@ -417,7 +417,9 @@ impl ChatController {
             tokio::select! {
                 biased;
                 _ = self.ctx.cancelled_async() => {
-                    session.close(Some(1001)).await?;
+                    session
+                        .close(WsClose::with_reason(1001, "server shutting down"))
+                        .await?;
                     break;
                 }
                 frame = session.recv() => match frame {
